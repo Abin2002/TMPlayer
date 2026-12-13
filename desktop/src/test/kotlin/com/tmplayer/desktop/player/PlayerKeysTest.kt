@@ -3,6 +3,7 @@ package com.tmplayer.desktop.player
 import androidx.compose.ui.input.key.Key
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PlayerKeysTest {
@@ -53,6 +54,24 @@ class PlayerKeysTest {
     fun `escape leaves fullscreen first, then the player`() {
         assertEquals(PlayerAction.ExitFullscreen, action(Key.Escape, context = KeyContext(fullscreen = true)))
         assertEquals(PlayerAction.Back, action(Key.Escape, context = KeyContext(fullscreen = false)))
+    }
+
+    @Test
+    fun `Esc leaves the video is a switch, and never takes full screen or the remote's Back away`() {
+        val keeps = KeyContext(escLeaves = false)
+        assertEquals(PlayerAction.Stay, action(Key.Escape, context = keeps))
+        assertEquals(PlayerAction.ExitFullscreen, action(Key.Escape, context = KeyContext(fullscreen = true, escLeaves = false)))
+        assertEquals(PlayerAction.Back, action(Key.Escape, context = KeyContext(tv = true, escLeaves = false)))
+        assertEquals(PlayerAction.Back, action(Key.Escape))
+    }
+
+    @Test
+    fun `a focused control owns Space, Enter and the arrows, never Esc, letters or modified keys`() {
+        listOf(Key.Spacebar, Key.Enter, Key.NumPadEnter, Key.DirectionLeft, Key.DirectionRight, Key.DirectionUp, Key.DirectionDown)
+            .forEach { assertTrue("$it", PlayerKeys.focusedControlOwns(it, plain = true)) }
+        listOf(Key.Escape, Key.K, Key.F, Key.M, Key.Slash, Key.Tab)
+            .forEach { assertTrue("$it", !PlayerKeys.focusedControlOwns(it, plain = true)) }
+        assertTrue(!PlayerKeys.focusedControlOwns(Key.DirectionRight, plain = false))
     }
 
     @Test
@@ -132,6 +151,23 @@ class PlayerKeysTest {
     }
 
     @Test
+    fun `alt zooms the mpv way and leaves the sound delay and the seeks alone`() {
+        assertEquals(PlayerAction.ZoomStep(1), action(Key.Equals, alt = true))
+        assertEquals(PlayerAction.ZoomStep(1), action(Key.Equals, alt = true, shift = true))
+        assertEquals(PlayerAction.ZoomStep(1), action(Key.NumPadAdd, alt = true))
+        assertEquals(PlayerAction.ZoomStep(-1), action(Key.Minus, alt = true))
+        assertEquals(PlayerAction.ZoomReset, action(Key.Zero, alt = true))
+        assertEquals(PlayerAction.ZoomReset, action(Key.Backspace, alt = true))
+        // Option is Alt on a Mac, and the same keys work there.
+        assertEquals(PlayerAction.ZoomStep(1), action(Key.Equals, alt = true, context = KeyContext(mac = true)))
+        assertEquals(PlayerAction.AudioDelay(1), action(Key.Equals, ctrl = true))
+        assertEquals(PlayerAction.SeekBy(-10_000L), action(Key.DirectionLeft, alt = true))
+        assertEquals(PlayerAction.ToggleFullscreen, action(Key.Enter, alt = true))
+        assertEquals(PlayerAction.JumpToTenth(0), action(Key.Zero))
+        assertEquals(PlayerAction.Back, action(Key.Backspace))
+    }
+
+    @Test
     fun `episodes, window and sheets`() {
         assertEquals(PlayerAction.NextEpisode, action(Key.N, shift = true))
         assertEquals(PlayerAction.PreviousEpisode, action(Key.P, shift = true))
@@ -147,11 +183,51 @@ class PlayerKeysTest {
     }
 
     @Test
+    fun `shift G and shift F size the subtitles, and F and G alone keep their jobs`() {
+        assertEquals(PlayerAction.SubtitleSize(1), action(Key.G, shift = true))
+        assertEquals(PlayerAction.SubtitleSize(-1), action(Key.F, shift = true))
+        assertEquals(PlayerAction.ToggleFullscreen, action(Key.F))
+        assertEquals(PlayerAction.SkipSegment, action(Key.G))
+    }
+
+    @Test
+    fun `O marks the intro, and only O alone`() {
+        assertEquals(PlayerAction.MarkIntro, action(Key.O))
+        assertEquals(null, action(Key.O, shift = true))
+        assertEquals(null, action(Key.O, ctrl = true))
+        // The sheet lists the key, so the sheet and the table cannot drift apart.
+        assertTrue(PlayerKeys.sheet().any { it.first == com.tmplayer.i18n.L.keysRowMarkIntro && it.second == "O" })
+    }
+
+    @Test
     fun `unbound keys and stray modifiers do nothing`() {
         assertNull(action(Key.H))
-        assertNull(action(Key.G, shift = true))
+        assertNull(action(Key.W, shift = true))
         assertNull(action(Key.K, ctrl = true))
         assertNull(action(Key.Q))
         assertNull(action(Key.Spacebar, shift = true))
+    }
+
+    @Test
+    fun `on a television Esc and Backspace are the remote's Back`() {
+        val tv = KeyContext(fullscreen = true, speedIsNormal = false, tv = true)
+        // The whole app is full screen there, so Back leaves the video, not full screen.
+        assertEquals(PlayerAction.Back, action(Key.Escape, context = tv))
+        // And Backspace never resets the speed instead.
+        assertEquals(PlayerAction.Back, action(Key.Backspace, context = tv))
+        assertEquals(PlayerAction.UndoSeek, action(Key.Backspace, shift = true, context = tv))
+        // F and F11 still leave full screen, for the keyboard.
+        assertEquals(PlayerAction.ToggleFullscreen, action(Key.F11, context = tv))
+        assertEquals(PlayerAction.TogglePlay, action(Key.Enter, context = tv))
+    }
+
+    @Test
+    fun `the keys everyone owns are never player keys, with Ctrl or with Cmd`() {
+        val owned = listOf(Key.C, Key.V, Key.X, Key.Z, Key.A, Key.Y, Key.F, Key.S, Key.W, Key.N)
+        for (key in owned) {
+            assertNull("Ctrl+$key", action(key, ctrl = true))
+            assertNull("Ctrl+Shift+$key", action(key, ctrl = true, shift = true))
+            assertNull("Cmd+$key", action(key, meta = true, context = KeyContext(mac = true)))
+        }
     }
 }

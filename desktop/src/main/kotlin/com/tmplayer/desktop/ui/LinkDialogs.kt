@@ -12,11 +12,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -31,6 +29,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import com.tmplayer.ui.components.loadWhenShown
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -51,9 +50,9 @@ import com.tmplayer.ui.browse.LinkFlow
 import com.tmplayer.ui.browse.LinkRequests
 import com.tmplayer.ui.browse.LinkStep
 import com.tmplayer.ui.browse.PagedVideos
-import com.tmplayer.ui.browse.forwardVideo
-import com.tmplayer.ui.browse.rememberForwardTargets
 import com.tmplayer.ui.components.rememberToast
+import com.tmplayer.ui.components.PressButton
+import com.tmplayer.ui.components.PressOutlinedButton
 import com.tmplayer.ui.i18n.LocalStrings
 import com.tmplayer.ui.icons.TmIcons
 import com.tmplayer.ui.theme.Tone
@@ -62,8 +61,8 @@ import kotlinx.coroutines.launch
 /**
  * The desktop's link flow (CP79): a link pasted into the search palette (or a pinned post's link)
  * is opened here. A post plays from its start time or opens its chat; an invite or a public chat
- * is shown in a card first and joined only with Join pressed. Videos asked for off a chat's grid
- * (comments, round videos) play through here too.
+ * the account is not in is shown in a card, and opened in Telegram itself, never joined here
+ * (HX30). Videos asked for off a chat's grid (comments, round videos) play through here too.
  */
 @Composable
 fun DesktopLinkHost(state: ShellState) {
@@ -79,6 +78,7 @@ fun DesktopLinkHost(state: ShellState) {
             },
             onOpenChat = { chat -> state.openChat(chat) },
             say = toast,
+            onOpenExternal = com.tmplayer.desktop.os.OpenExternal::browse,
         )
     }
     val asked by LinkRequests.asked.collectAsState()
@@ -127,27 +127,16 @@ internal fun LinkStepCard(step: LinkStep, flow: LinkFlow) {
                     when {
                         p.paid -> s.linkInvitePaid
                         p.createsJoinRequest -> s.linkRequestNote
-                        else -> s.linkJoinNote
+                        else -> s.linkNotMember
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = Tone.muted,
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (!p.paid) {
-                        JoinButton(
-                            label = when {
-                                p.createsJoinRequest -> s.linkRequestJoin
-                                p.isChannel -> s.linkJoinChannel
-                                else -> s.linkJoinGroup
-                            },
-                            joining = step.joining,
-                            onJoin = flow::join,
-                            modifier = Modifier.focusRequester(joinFocus),
-                        )
-                    }
+                    OpenInTelegramButton(onOpen = flow::openInTelegram, modifier = Modifier.focusRequester(joinFocus))
                     TextButton(onClick = flow::dismiss) { Text(s.commonClose) }
                 }
-                if (!p.paid) LaunchedEffect(Unit) { runCatching { joinFocus.requestFocus() } }
+                LaunchedEffect(Unit) { val _ = runCatching { joinFocus.requestFocus() } }
             }
             is LinkStep.Public -> {
                 val info = step.info
@@ -161,41 +150,26 @@ internal fun LinkStepCard(step: LinkStep, flow: LinkFlow) {
                 ).joinToString("  ·  ")
                 Text(facts, color = Tone.muted)
                 info.about?.let { Text(it, color = Tone.text, maxLines = 8, overflow = TextOverflow.Ellipsis) }
-                Text(if (info.joinByRequest) s.linkRequestNote else s.linkJoinNote, style = MaterialTheme.typography.bodySmall, color = Tone.muted)
+                Text(if (info.joinByRequest) s.linkRequestNote else s.linkNotMember, style = MaterialTheme.typography.bodySmall, color = Tone.muted)
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    JoinButton(
-                        label = when {
-                            info.joinByRequest -> s.linkRequestJoin
-                            channel -> s.linkJoinChannel
-                            else -> s.linkJoinGroup
-                        },
-                        joining = step.joining,
-                        onJoin = flow::join,
-                        modifier = Modifier.focusRequester(joinFocus),
-                    )
-                    OutlinedButton(onClick = flow::look, enabled = !step.joining) { Text(s.linkLookFirst) }
+                    OpenInTelegramButton(onOpen = flow::openInTelegram, modifier = Modifier.focusRequester(joinFocus))
+                    PressOutlinedButton(onClick = flow::look) { Text(s.linkLookFirst) }
                     TextButton(onClick = flow::dismiss) { Text(s.commonClose) }
                 }
-                LaunchedEffect(Unit) { runCatching { joinFocus.requestFocus() } }
+                LaunchedEffect(Unit) { val _ = runCatching { joinFocus.requestFocus() } }
             }
         }
     }
 }
 
-/** Join, which turns into a small spinner while Telegram answers, and ignores a second press. */
+/** Opens the chat in Telegram itself (HX30): this app never joins it. */
 @Composable
-internal fun JoinButton(label: String, joining: Boolean, onJoin: () -> Unit, modifier: Modifier = Modifier) {
+internal fun OpenInTelegramButton(onOpen: () -> Unit, modifier: Modifier = Modifier) {
     val s = LocalStrings.current
-    Button(onClick = { if (!joining) onJoin() }, enabled = !joining, modifier = modifier.pointerHoverIcon(PointerIcon.Hand)) {
-        if (joining) {
-            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
-            Spacer(Modifier.width(8.dp))
-            Text(s.linkJoining)
-        } else {
-            Icon(TmIcons.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(8.dp))
-            Text(label)
-        }
+    PressButton(onClick = onOpen, modifier = modifier.pointerHoverIcon(PointerIcon.Hand)) {
+        Icon(TmIcons.OpenExternal, contentDescription = null, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(8.dp))
+        Text(s.linkOpenInTelegram)
     }
 }
 
@@ -251,10 +225,10 @@ internal fun MoreVideosDialog(
                     shown.loading -> CircularProgressIndicator(Modifier.padding(16.dp).size(24.dp))
                     shown.failure != null && !shown.done -> Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(shown.failure.orEmpty(), color = Tone.muted, modifier = Modifier.weight(1f))
-                        OutlinedButton(onClick = list::loadMore) { Text(s.commonTryAgain) }
+                        PressOutlinedButton(onClick = list::loadMore) { Text(s.commonTryAgain) }
                     }
                     shown.failure != null -> Text(shown.failure.orEmpty(), color = Tone.muted, modifier = Modifier.padding(vertical = 8.dp))
-                    !shown.done -> TextButton(onClick = list::loadMore) { Text(if (round) s.gridAudioMore else s.detailCommentsMore) }
+                    !shown.done -> TextButton(onClick = list::loadMore, modifier = Modifier.loadWhenShown(list::loadMore)) { Text(if (round) s.gridAudioMore else s.detailCommentsMore) }
                     shown.items.isEmpty() -> Text(empty, color = Tone.muted, modifier = Modifier.padding(vertical = 8.dp))
                 }
             }
@@ -266,69 +240,6 @@ internal fun MoreVideosDialog(
 }
 
 private fun Modifier.height8(): Modifier = this.then(Modifier.padding(top = 8.dp))
-
-/**
- * Forward to a chat (CP82): Saved Messages first, then people and groups, a field to find one by
- * name. A click forwards and closes; the toast says where it went.
- */
-@Composable
-internal fun ForwardDialog(item: MediaItem, onDismiss: () -> Unit) {
-    val s = LocalStrings.current
-    val toast = rememberToast()
-    val targets = rememberForwardTargets()
-    var query by remember { mutableStateOf("") }
-    val field = remember { FocusRequester() }
-    DesktopSheet(onDismiss) {
-        Column(Modifier.fillMaxWidth().padding(24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(s.keepForwardTitle, style = MaterialTheme.typography.headlineSmall)
-            Text(item.title, color = Tone.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            OutlinedTextField(
-                value = query,
-                onValueChange = { query = it },
-                singleLine = true,
-                placeholder = { Text(s.keepForwardSearch) },
-                leadingIcon = { Icon(TmIcons.Search, contentDescription = null) },
-                modifier = Modifier.fillMaxWidth().focusRequester(field),
-            )
-            LaunchedEffect(Unit) { runCatching { field.requestFocus() } }
-            Column(Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState())) {
-                val shown = targets?.filter { query.isBlank() || it.title.contains(query.trim(), ignoreCase = true) }
-                when {
-                    shown == null -> CircularProgressIndicator(Modifier.padding(16.dp).size(24.dp))
-                    shown.isEmpty() -> Text(s.keepForwardNone, color = Tone.muted, modifier = Modifier.padding(vertical = 8.dp))
-                    else -> shown.forEach { chat -> ForwardTargetLine(chat) { forwardTo(item, chat, toast); onDismiss() } }
-                }
-            }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                TextButton(onClick = onDismiss) { Text(s.commonClose) }
-            }
-        }
-    }
-}
-
-@Composable
-internal fun ForwardTargetLine(chat: ChatSummary, onClick: () -> Unit) {
-    Surface(onClick = onClick, shape = MaterialTheme.shapes.small, color = Color.Transparent, modifier = Modifier.fillMaxWidth().pointerHoverIcon(PointerIcon.Hand)) {
-        Row(Modifier.padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            ChatAvatar(chat.miniThumbnail, chat.photoFileId, chat.title, 32.dp)
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
-                Text(chat.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (chat.kind != ChatKind.Saved) Text(chat.kind.label, color = Tone.muted, style = MaterialTheme.typography.bodySmall)
-            }
-            Icon(TmIcons.Send, contentDescription = null, tint = Tone.muted, modifier = Modifier.size(18.dp))
-        }
-    }
-}
-
-/** Forwards on the process's scope, so the closed card does not take the forward with it. */
-internal fun forwardTo(item: MediaItem, chat: ChatSummary?, toast: (String) -> Unit) {
-    toast(L.keepForwarding)
-    Background.scope.launch {
-        val toSaved = chat == null || chat.kind == ChatKind.Saved
-        toast(forwardVideo(item, if (toSaved) null else chat!!.id, chat?.title.orEmpty()))
-    }
-}
 
 /** The way into a chat's round videos over its posters (CP81). */
 @Composable

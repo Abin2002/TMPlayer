@@ -30,11 +30,11 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
 import kotlinx.coroutines.delay
+import com.tmplayer.ui.theme.LocalFocusStyle
 import com.tmplayer.ui.theme.Motion
+import com.tmplayer.ui.theme.rememberMotionAllowed
 import com.tmplayer.ui.theme.rememberReducedMotion
 
 /**
@@ -56,8 +56,11 @@ object Micro {
     /** How far the star shrinks as it empties. */
     const val UnpopScale = 0.85f
 
-    /** The spring a pressed button comes back up on: a touch of bounce, quickly settled. */
-    fun <T> release() = spring<T>(dampingRatio = 0.5f, stiffness = Spring.StiffnessMedium)
+    /**
+     * The spring a pressed button comes back up on: critically damped, so it settles without a
+     * bounce, as the web's press does (owner, 2026-12-08, MI5). Quickly: Medium stiffness.
+     */
+    fun <T> release() = spring<T>(dampingRatio = 1f, stiffness = Spring.StiffnessMedium)
 
     /** The scale for a press, [pressed] or not, under [reduced] or not. */
     fun pressTarget(pressed: Boolean, reduced: Boolean, depth: Float = PressScale): Float = if (pressed && !reduced) depth else 1f
@@ -89,15 +92,8 @@ object Micro {
  */
 @Composable
 fun rememberToggleTick(): (Boolean) -> Unit {
-    val haptic = LocalHapticFeedback.current
-    val touch = isTouch()
-    return remember(haptic, touch) {
-        { on: Boolean ->
-            if (touch && Micro.haptics) {
-                haptic.performHapticFeedback(if (on) HapticFeedbackType.ToggleOn else HapticFeedbackType.ToggleOff)
-            }
-        }
-    }
+    val play = rememberHaptics()
+    return remember(play) { { on: Boolean -> play(if (on) Haptic.ToggleOn else Haptic.ToggleOff) } }
 }
 
 /**
@@ -106,11 +102,8 @@ fun rememberToggleTick(): (Boolean) -> Unit {
  */
 @Composable
 fun rememberStepTick(): () -> Unit {
-    val haptic = LocalHapticFeedback.current
-    val touch = isTouch()
-    return remember(haptic, touch) {
-        { if (touch && Micro.haptics) haptic.performHapticFeedback(HapticFeedbackType.SegmentTick) }
-    }
+    val play = rememberHaptics()
+    return remember(play) { { play(Haptic.Tick) } }
 }
 
 /**
@@ -145,14 +138,23 @@ fun Modifier.riseIn(index: Int = 0, enabled: Boolean = true): Modifier {
 @Composable
 fun rememberLessMotion(): Boolean = rememberReducedMotion() || Motion.reduced
 
-/** Sinks this to [depth] while [interactions] holds a press, and springs it back up. */
+/**
+ * Sinks this to [depth] over [Motion.Fast] while [interactions] holds a press, and comes back up
+ * without a bounce ([Micro.release]); the one press feel of the native apps (MI5), matching the web's.
+ * [depth] is [Micro.PressScale] for a round icon button and [Micro.PillPressScale] for a pill. Only a
+ * scale in the graphics layer, so nothing reflows. Nothing happens on a television (the focus
+ * ring and scale say where the remote is, and a press that shrinks the focused tile reads as the
+ * focus jumping) or where motion is not allowed ([rememberMotionAllowed]: Reduce motion, the
+ * system's animations off, a low-end device). The clickable's ripple stays.
+ */
 @Composable
 fun Modifier.pressScale(interactions: InteractionSource, depth: Float = Micro.PressScale): Modifier {
-    val reduced = rememberLessMotion()
+    if (LocalFocusStyle.current.tv) return this
+    val allowed = rememberMotionAllowed()
     val pressed by interactions.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        targetValue = Micro.pressTarget(pressed, reduced, depth),
-        animationSpec = if (pressed) tween(Motion.Fast / 2) else Micro.release(),
+        targetValue = Micro.pressTarget(pressed, reduced = !allowed, depth = depth),
+        animationSpec = if (pressed) tween(Motion.Fast, easing = Motion.Standard) else Micro.release(),
         label = "press",
     )
     return graphicsLayer {

@@ -1,12 +1,12 @@
 package com.tmplayer.desktop.ui
 
+import com.tmplayer.ui.theme.collectIsFocusVisibleAsState
+import com.tmplayer.ui.theme.focusDrawn
+import com.tmplayer.ui.theme.focusRingColor
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -45,10 +45,15 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
@@ -58,6 +63,9 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.onPointerEvent
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 import com.tmplayer.ui.theme.Focus
@@ -89,9 +97,9 @@ import com.tmplayer.data.HomeRow
 import com.tmplayer.data.MediaItem
 import com.tmplayer.data.Series
 import com.tmplayer.data.SeriesShelf
-import com.tmplayer.online.MetaConfidence
-import com.tmplayer.online.MetaQuery
 import com.tmplayer.online.OnlineMetadata
+import com.tmplayer.ui.browse.CarouselDots
+import com.tmplayer.ui.browse.FeaturedInfo
 import com.tmplayer.ui.browse.HeroPill
 import com.tmplayer.ui.browse.SeriesWatch
 import com.tmplayer.ui.browse.seriesPlayLabel
@@ -104,20 +112,24 @@ import com.tmplayer.ui.components.rememberShimmer
 import com.tmplayer.ui.i18n.LocalStrings
 import com.tmplayer.ui.icons.TmIcons
 import com.tmplayer.ui.online.rememberMeta
+import com.tmplayer.ui.components.warmUpOnIntent
 import com.tmplayer.ui.theme.FloatingTone
 import com.tmplayer.ui.theme.Motion
 import com.tmplayer.ui.theme.Tone
 import com.tmplayer.ui.theme.floatingBorder
 import com.tmplayer.ui.theme.rememberReducedMotion
 import kotlinx.coroutines.Dispatchers
+import androidx.compose.runtime.collectAsState
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
  * The featured carousel at the top of Home, the phone's brought to the window: a mix of the newest
  * films, shows and videos in the starred chats and what the viewer is part way through
- * ([rememberFeatured]), one wide page each, the name and Play and Details alone, moving on by
- * itself every [ADVANCE_MS]. It takes Home's title's place: the page has no "Home" heading.
+ * ([rememberFeatured]), one wide page each: the name (its logo where TMDB has one), a line
+ * of facts and the overview ([FeaturedInfo]), Play and Details, with the dots at the foot of the
+ * end ([CarouselDots]), moving on by itself every [ADVANCE_MS]. One picture stands under the
+ * pages and cross-fades as they turn, and the words cross-fade in place over it. It takes Home's title's place: the page has no "Home" heading.
  *
  * A window is not a phone, so the words keep to the start, where they read against the picture's
  * fade, and every way a computer has of moving sideways turns the page, one page a time:
@@ -126,8 +138,8 @@ import kotlinx.coroutines.withContext
  *   however long its momentum runs on ([SwipeSteps]); the plain wheel is left to the page, which
  *   scrolls on under the carousel as anywhere else;
  * - a drag with the mouse or a finger, which snaps to the nearer page;
- * - the arrows at the sides, shown while the pointer is over the carousel, while the keyboard is in
- *   it, and for a while after a touch, so a touch screen without hover has them too;
+ * - the dots at the foot, each a button for its page (no arrow buttons at the sides: a hero picture
+ *   with buttons floating over it was clutter, HX65; the rows below keep their arrows);
  * - Left and Right once the carousel has the keyboard (Tab reaches it, with a ring round it), with
  *   Enter for the page's details and Space to play it, as on Home's cards.
  *
@@ -146,6 +158,8 @@ internal fun FeaturedCarousel(
     onPlay: (MediaItem) -> Unit,
     onDetails: (FeaturedPick) -> Unit,
     modifier: Modifier = Modifier,
+    /** How far down the picture fades into the page; null is the desktop's, [TOP_FADE]. Deeper under the big-screen bar. */
+    topFade: Dp? = null,
 ) {
     Box(modifier.fillMaxWidth().height(height)) {
         if (picks == null) {
@@ -165,6 +179,9 @@ internal fun FeaturedCarousel(
             val wanted = picks.indexOfFirst { it.key == currentKey }
             if (wanted >= 0 && wanted != pager.currentPage) pager.scrollToPage(wanted)
         }
+        // Every page's title logo looked up, fetched and decoded ahead, from the page up on, so a
+        // turn shows the next page's logo at once.
+        com.tmplayer.ui.online.PrefetchTitleLogos(remember(picks) { picks.map { it.item to it.isShow } }, pager.currentPage)
 
         val still = rememberReducedMotion() || Motion.reduced
         val hover = remember { MutableInteractionSource() }
@@ -172,17 +189,17 @@ internal fun FeaturedCarousel(
         val dragged by pager.interactionSource.collectIsDraggedAsState()
         var focusedWithin by remember { mutableStateOf(false) }
         var focusedSelf by remember { mutableStateOf(false) }
-        // A touch shows the arrows for a while: a touch screen has no hover to show them with.
+        // A touch holds the pages still for a while: a touch screen has no hover to hold them with.
         var touchedAt by remember { mutableStateOf(0L) }
-        var touchShown by remember { mutableStateOf(false) }
+        var touchHeld by remember { mutableStateOf(false) }
         LaunchedEffect(touchedAt) {
             if (touchedAt == 0L) return@LaunchedEffect
-            touchShown = true
-            delay(TOUCH_ARROWS_MS)
-            touchShown = false
+            touchHeld = true
+            delay(TOUCH_HOLD_MS)
+            touchHeld = false
         }
         val auto = count > 1 && !still
-        val paused = hovered || focusedWithin || dragged || touchShown
+        val paused = hovered || focusedWithin || dragged || touchHeld
         val progress = remember { Animatable(0f) }
         var progressPage by remember { mutableIntStateOf(-1) }
         val settled = pager.settledPage
@@ -211,10 +228,51 @@ internal fun FeaturedCarousel(
         val self = remember { FocusRequester() }
         val ring = Tone.accent
 
+        // A frame resized under a page (the detail pane opening beside Home) lands back on that
+        // page whole, never part way into the next.
+        var frameWidth by remember { mutableIntStateOf(0) }
+        LaunchedEffect(frameWidth) {
+            if (frameWidth > 0 && !pager.isScrollInProgress && pager.currentPageOffsetFraction != 0f) pager.scrollToPage(pager.currentPage)
+        }
         Box(
             Modifier
                 .fillMaxSize()
+                .onSizeChanged { frameWidth = it.width }
                 .hoverable(hover)
+                // A mouse turns the pages by dragging too: Compose moves a pager under a finger
+                // only, so on the desktop and in the browser the picture would not follow a drag.
+                .pointerInput(count, rtl) {
+                    if (count < 2) return@pointerInput
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        if (down.type != PointerType.Mouse) return@awaitEachGesture
+                        var travelled = 0f
+                        var dragging = false
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) break
+                            val dx = change.position.x - change.previousPosition.x
+                            travelled += dx
+                            if (!dragging && abs(travelled) > viewConfiguration.touchSlop) dragging = true
+                            if (dragging) {
+                                change.consume()
+                                pager.dispatchRawDelta(if (rtl) dx else -dx)
+                            }
+                        }
+                        if (dragging) {
+                            // A third of the width, or a flick past the slop, is a turn.
+                            val fraction = pager.currentPageOffsetFraction
+                            val page = when {
+                                fraction > DRAG_TURN -> pager.currentPage + 1
+                                fraction < -DRAG_TURN -> pager.currentPage - 1
+                                else -> pager.currentPage
+                            }.coerceIn(0, count - 1)
+                            target = page
+                            scope.launch { if (still) pager.scrollToPage(page) else pager.animateScrollToPage(page) }
+                        }
+                    }
+                }
                 .onPointerEvent(PointerEventType.Press, PointerEventPass.Initial) { event ->
                     if (event.changes.any { it.type == PointerType.Touch }) touchedAt = System.nanoTime()
                 }
@@ -264,6 +322,22 @@ internal fun FeaturedCarousel(
                     }
                 },
         ) {
+            // One picture for the carousel, cross-faded from page to page under the words, rather
+            // than a picture on every page sliding with it: a sliding page showed its picture's
+            // end as a hard edge across the frame and the next page's start peeking in beside it.
+            val up = latest.getOrNull(pager.currentPage)
+            androidx.compose.animation.Crossfade(
+                targetState = up,
+                animationSpec = Motion.standard(Motion.Slow),
+                modifier = Modifier.fillMaxSize(),
+                label = "featuredBackdrop",
+            ) { shown ->
+                if (shown != null) FeaturedBackdrop(shown, chatTitle, topFade ?: TOP_FADE)
+            }
+            // The picture keeps its right side; its left side and its foot go into the page's colour
+            // under the words, as Netflix's, Plex's and Disney+'s heroes do, so the words read on
+            // the faded part and the picture shows on the right even in a small window.
+            HeroScrim(Modifier.fillMaxSize())
             HorizontalPager(
                 state = pager,
                 modifier = Modifier.fillMaxSize(),
@@ -271,18 +345,34 @@ internal fun FeaturedCarousel(
                 key = { latest.getOrNull(it)?.key ?: it },
             ) { page ->
                 val pick = latest.getOrNull(page) ?: return@HorizontalPager
-                FeaturedPage(pick, height, side, watch, chatTitle, onPlay, onDetails, current = page == pager.currentPage)
+                // The words stay where they are and cross-fade, as the picture under them does: the
+                // pager's own slide carried them across the picture, a sentence of the next film
+                // passing over the face of the last. The leaving words are gone by the half turn
+                // and the coming ones only then appear, so two pages of words never show at once.
+                val offset = { (pager.currentPage - page) + pager.currentPageOffsetFraction }
+                FeaturedPage(
+                    pick, side, watch, chatTitle, onPlay, onDetails,
+                    current = page == pager.currentPage,
+                    modifier = Modifier.graphicsLayer {
+                        val o = offset()
+                        // Only a page in the turn is held in place: a neighbour at rest stays off
+                        // the frame, where its invisible buttons cannot take a click meant for Play.
+                        translationX = if (abs(o) < 1f) o * size.width else 0f
+                        alpha = (1f - abs(o).coerceIn(0f, 1f) * 2f).coerceIn(0f, 1f)
+                    },
+                )
             }
-            if (count > 1) {
-                // Pointer and touch only: the keyboard turns the pages with the arrow keys.
-                val arrows = hovered || focusedWithin || touchShown
-                AnimatedVisibility(arrows, Modifier.align(Alignment.CenterStart).padding(start = 12.dp), enter = fadeIn(), exit = fadeOut()) {
-                    ArrowButton(TmIcons.ArrowBack, s.homeRowScrollBack) { go(target - 1) }
-                }
-                AnimatedVisibility(arrows, Modifier.align(Alignment.CenterEnd).padding(end = 12.dp), enter = fadeIn(), exit = fadeOut()) {
-                    ArrowButton(TmIcons.ArrowForward, s.homeRowScrollOn) { go(target + 1) }
-                }
-            }
+            // Which page is up, at the foot of the end, level with Play; a click goes to that page.
+            // The pages also turn by the arrow keys, a drag, a sideways swipe and the auto advance.
+            CarouselDots(
+                count = count,
+                current = pager.currentPage,
+                onPick = { page -> go(page) },
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = side, bottom = PAGE_FOOT + (com.tmplayer.ui.browse.HERO_PILL_HEIGHT - DOTS_ROW) / 2)
+                    .height(DOTS_ROW),
+            )
         }
     }
 }
@@ -325,45 +415,100 @@ private fun playTarget(pick: FeaturedPick, watch: SeriesWatch): MediaItem {
     return watch.pick(episode, progress)
 }
 
-/** One page: the picture under its fades, the name, Play and Details. The facts are only read out. */
+/**
+ * The picture of the page up, at the end, melting into the page at its start, its foot and its
+ * top: the words at the start stand on the page, and the window's buttons over the top fade.
+ */
+@Composable
+private fun FeaturedBackdrop(pick: FeaturedPick, chatTitle: (Long) -> String, topFade: Dp) {
+    val item = pick.item
+    val meta = rememberMeta(item, showOnly = pick.isShow)
+    val cover = rememberCover(item, chatTitle(item.chatId))
+    // The picture the viewer chose for this video ("Fix this video"), where there is no wide one.
+    val ownPoster = com.tmplayer.ui.browse.rememberOwnPosterUrl(item).takeIf { !pick.isShow }
+    val source = remember(item, meta?.wideUrl, meta?.posterUrl, ownPoster, cover) { BackdropSource(item.miniThumbnail, item.thumbnailFileId, cover, meta?.wideUrl, ownPoster ?: meta?.posterUrl) }
+    EdgeBackdrop(source, Modifier.fillMaxSize(), topFade = topFade, overhang = if (BigScreen.on) com.tmplayer.ui.components.EDGE_OVERHANG else 0f, onPictured = com.tmplayer.ui.browse.HomeFirstPaint::markReady)
+}
+
+/**
+ * The hero's scrim: the page's colour solid at the start edge over the words' column, clear by
+ * [SCRIM_REACH] of the width, and a short fade into the page at the foot ([SCRIM_FOOT]), so the
+ * picture ends in the page rather than in an edge above the first row.
+ */
+@Composable
+private fun HeroScrim(modifier: Modifier = Modifier) {
+    val ground = Tone.background
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    Box(
+        modifier.drawWithCache {
+            val across = Brush.horizontalGradient(
+                0f to ground,
+                0.22f to ground.copy(alpha = 0.86f),
+                0.40f to ground.copy(alpha = 0.45f),
+                SCRIM_REACH to Color.Transparent,
+                startX = if (rtl) size.width else 0f,
+                endX = if (rtl) 0f else size.width,
+            )
+            val foot = Brush.verticalGradient(
+                0f to Color.Transparent,
+                1f to ground,
+                startY = (size.height - SCRIM_FOOT.toPx()).coerceAtLeast(0f),
+                endY = size.height,
+            )
+            onDrawBehind {
+                drawRect(across)
+                drawRect(foot)
+            }
+        },
+    )
+}
+
+/** How far across the hero the start scrim reaches before it is clear: a little over half the width. */
+internal const val SCRIM_REACH = 0.55f
+
+/** How tall the fade into the page at the hero's foot is. */
+private val SCRIM_FOOT = 96.dp
+
+/**
+ * One page's words over the carousel's picture: the name (or its logo), the facts and the
+ * overview ([FeaturedInfo]), Play and Details.
+ */
 @Composable
 private fun FeaturedPage(
     pick: FeaturedPick,
-    height: Dp,
     side: Dp,
     watch: SeriesWatch,
     chatTitle: (Long) -> String,
     onPlay: (MediaItem) -> Unit,
     onDetails: (FeaturedPick) -> Unit,
     current: Boolean,
+    modifier: Modifier = Modifier,
 ) {
     val s = LocalStrings.current
     val item = pick.item
     val series = pick.series
     val chat = chatTitle(item.chatId)
-    val meta = rememberMeta(item, showOnly = series != null)
-    val cover = rememberCover(item, chat)
-    val source = remember(item, meta?.wideUrl, cover) { BackdropSource(item.miniThumbnail, item.thumbnailFileId, cover, meta?.wideUrl) }
-    val title = remember(pick) { series?.title?.ifBlank { null } ?: SeriesShelf.tileTitle(item) }
+    val meta = rememberMeta(item, showOnly = pick.isShow)
+    val title = remember(pick) { series?.title?.ifBlank { null } ?: pick.loneEpisode?.title ?: SeriesShelf.tileTitle(item) }
     val facts = remember(pick, chat, s) { featuredFacts(pick, title, chat, s) }
     val showProgress = remember(series, watch) { series?.let { watch.progress(it) } }
     val episode = series?.let { showProgress?.next ?: it.episodes.firstOrNull() }
     val playItem = if (series != null && episode != null && showProgress != null) watch.pick(episode, showProgress) else item
     val playLabel = if (series != null && episode != null && showProgress != null) {
-        seriesPlayLabel(episode.code, watch.pointOf(episode), showProgress.watched > 0)
+        seriesPlayLabel(episode.code, watch.pointOf(episode), showProgress.watched > 0, withTimeLeft = false)
+    } else if (pick.loneEpisodeCode != null) {
+        // A lone episode on its show's page: Resume or Play names the episode, as a show's page does.
+        seriesPlayLabel(pick.loneEpisodeCode.orEmpty(), watch.point(item), anyWatched = false, withTimeLeft = false)
     } else if ((watch.point(item)?.positionMs ?: 0L) > 0L) {
         s.commonResume
     } else {
         s.commonPlay
     }
     Box(
-        Modifier
+        modifier
             .fillMaxSize()
             .semantics { contentDescription = listOf(title, facts).filter { it.isNotBlank() }.joinToString(". ") },
     ) {
-        // The picture at the end, melting into the page at its start and foot: the words at the
-        // start stand on the page, and the window's buttons on a glow of its colour.
-        EdgeBackdrop(source, Modifier.fillMaxSize(), cornerShade = TOP_SCRIM, onPictured = com.tmplayer.ui.browse.HomeFirstPaint::markReady)
         Column(
             Modifier
                 .align(Alignment.BottomStart)
@@ -373,31 +518,30 @@ private fun FeaturedPage(
                 .widthIn(max = WORDS_WIDTH),
             verticalArrangement = Arrangement.spacedBy(WORDS_GAP),
         ) {
-            Text(
-                title,
-                style = MaterialTheme.typography.displaySmall.copy(fontWeight = FontWeight.SemiBold),
-                color = Tone.text,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.height(2.dp))
+            // The title's logo where TMDB has one, the name in type until then and otherwise.
+            com.tmplayer.ui.online.TitleArt(meta, maxWidth = DESKTOP_LOGO_MAX_WIDTH, maxHeight = DESKTOP_LOGO_MAX_HEIGHT) {
+                Text(
+                    title,
+                    style = MaterialTheme.typography.displaySmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = Tone.text,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            FeaturedInfo(pick, meta, Modifier.widthIn(max = INFO_WIDTH), overviewLines = 3, scoreLogoHeight = 22.dp, scoreLines = 2, leftSec = remember(pick, watch) { watch.leftSec(pick) })
+            Spacer(Modifier.height(6.dp))
             Row(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                HeroPill(label = playLabel, onClick = { onPlay(playItem) })
+                HeroPill(label = playLabel, onClick = { onPlay(playItem) }, modifier = Modifier.warmUpOnIntent(playItem))
                 RoundButton(TmIcons.Info, s.detailOpenDetails, size = com.tmplayer.ui.browse.HERO_PILL_HEIGHT) { onDetails(pick) }
             }
         }
     }
 }
 
-@Composable
-private fun ArrowButton(icon: ImageVector, label: String, onClick: () -> Unit) {
-    RoundButton(icon, label, size = 44.dp, onClick = onClick)
-}
-
-/** A round button over the picture in the floating look: Details, the arrows. */
+/** A round button over the picture in the floating look: Details. */
 @Composable
 private fun RoundButton(icon: ImageVector, label: String, size: Dp, onClick: () -> Unit) {
     val press = remember { MutableInteractionSource() }
@@ -409,6 +553,7 @@ private fun RoundButton(icon: ImageVector, label: String, size: Dp, onClick: () 
                 .clip(CircleShape)
                 .background(FloatingTone.menu.copy(alpha = 0.85f))
                 .border(floatingBorder(), CircleShape)
+                .focusDrawn(press.collectIsFocusVisibleAsState(), focusRingColor(), CircleShape)
                 .clickable(interactionSource = press, indication = androidx.compose.foundation.LocalIndication.current, role = Role.Button, onClick = onClick)
                 .semantics { contentDescription = label },
             contentAlignment = Alignment.Center,
@@ -426,10 +571,10 @@ private fun featuredFacts(pick: FeaturedPick, title: String, chat: String, s: co
     val year = name.year?.takeIf { series == null && it.toString() !in title }?.toString()
     val which = when {
         series != null -> series.seasons.maxOfOrNull { it.number }?.takeIf { it > 0 }?.let { s.seriesSeason(it) }
-        item.versions.size > 1 -> s.detailVersions(item.versions.size)
+        com.tmplayer.data.VideoCopies.versionCount(item) > 1 -> s.detailVersions(com.tmplayer.data.VideoCopies.versionCount(item))
         else -> null
     }
-    return listOfNotNull(year, which, item.qualityTags.firstOrNull(), chat.ifBlank { null }).joinToString("  ·  ")
+    return listOfNotNull(year, which, com.tmplayer.data.QualityRead.of(item), chat.ifBlank { null }).joinToString("  ·  ")
 }
 
 @Composable
@@ -450,68 +595,105 @@ private fun FeaturedSkeleton(side: Dp) {
 
 /**
  * The carousel's pages: what [HomeFeatured.pick] chooses from the Recently added row [recent],
- * mixed with Continue watching [resume] ([HomeFeatured.mix]), only pages with a picture of their
- * own. A Continue watching record joins once its video is in [art]. Null while Recently added is
- * still being asked for, empty for nothing to feature. Ranked once per fill, sharp online pictures
- * first, off the main thread since that reads the metadata cache.
+ * mixed with Continue watching [resume] ([HomeFeatured.mix]): films and shows of at least
+ * [HomeFeatured.MIN_BYTES] whose pages are complete ([com.tmplayer.ui.online.completeFeatured]).
+ * A Continue watching record joins once its video is in [art], with no match or picture needed
+ * (it is drawn on its generated cover). Null while Recently added is still
+ * being asked for or the fill is deciding (the skeleton, at most [HomeFeatured.FILL_WAIT_MS] once
+ * the row is in), empty for nothing to feature, which hides the carousel. Decided once per fill, so
+ * no page comes or goes while it is looked at; with online lookups off, empty at once.
  */
 @Composable
 internal fun rememberFeatured(recent: HomeRow.Recent?, resume: HomeRow.Continue?, art: Map<String, MediaItem>): List<FeaturedPick>? {
     val online = OnlineMetadata.current
-    // More than a carousel's worth, so pages without a picture can be passed over.
-    val fresh = remember(recent) { recent?.takeIf { it.loaded }?.let { HomeFeatured.pick(it.entries, HomeFeatured.LIMIT * 2) } }
+    val enabled = online?.settings?.collectAsState()?.value?.enabled == true
+    // More than a carousel's worth, so pages without a match or a picture can be passed over.
+    val fresh = remember(recent) {
+        recent?.takeIf { it.loaded }?.let { HomeFeatured.pick(it.entries, HomeFeatured.CANDIDATES - HomeFeatured.LIMIT) }
+    }
     val going = remember(resume, art) {
         resume?.records.orEmpty().mapNotNull { art[com.tmplayer.data.SettingsStore.progressKey(it.chatId, it.messageId)] }
     }
-    var ranked by remember { mutableStateOf<List<FeaturedPick>?>(null) }
-    LaunchedEffect(fresh, going, online) {
+    // Looked up: the new pages, and a carousel's worth of Continue watching's films and shows. A
+    // record's picture arriving refills only when it adds one of those, not for every card.
+    val resumable = remember(going) {
+        going.asSequence().map { FeaturedPick(com.tmplayer.data.ShelfEntry.File(it)) }
+            .filter(HomeFeatured::eligible).take(HomeFeatured.LIMIT).toList()
+    }
+    val resumeKeys = remember(resumable) { resumable.map { it.key } }
+    val latestResumable by androidx.compose.runtime.rememberUpdatedState(resumable)
+    var decided by remember { mutableStateOf<List<FeaturedPick>?>(null) }
+    LaunchedEffect(fresh, resumeKeys, online, enabled) {
+        val resumable = latestResumable
+        if (!enabled) {
+            decided = emptyList()
+            return@LaunchedEffect
+        }
         // Recently added still on its way: the skeleton, not the empty carousel worked out before
         // the row was there, which dropped the frame and let the loader go before the carousel.
         if (recent != null && fresh == null) {
-            ranked = null
+            decided = null
             return@LaunchedEffect
         }
-        suspend fun order(sharp: (FeaturedPick) -> Boolean) = withContext(Dispatchers.IO) {
-            val mixed = HomeFeatured.mix(fresh.orEmpty(), going, online = sharp)
-            if (mixed.isEmpty()) mixed else HomeFeatured.rank(mixed, sharp)
+        if ((fresh.orEmpty() + resumable).isEmpty()) {
+            decided = emptyList()
+            return@LaunchedEffect
         }
-        val online = { pick: FeaturedPick -> sharpOnline(pick, online) }
-        // Asking for every pick's online picture can take seconds: after a moment the carousel
-        // shows the picks without it, and takes the ranked order once it is in.
-        val quick = kotlinx.coroutines.withTimeoutOrNull(RANK_WAIT_MS) { order(online) }
-        ranked = quick ?: order { false }
-        if (quick == null) ranked = order(online)
+        decided = com.tmplayer.ui.online.mixedFeatured(fresh.orEmpty(), resumable, resumeFirst = false, scope = this)
     }
-    return ranked
+    return if (!enabled) emptyList() else decided
 }
 
-/** Whether [pick] has a sharp online picture already on this device: see [HomeFeatured.rank]. */
-private fun sharpOnline(pick: FeaturedPick, online: OnlineMetadata?): Boolean {
-    online ?: return false
-    val item = pick.item
-    val query = MetaQuery.of(item.nameForParsing, item.caption)?.let { if (pick.series != null) it.showOnly() else it } ?: return false
-    val info = runCatching { online.cachedMatch(query) }.getOrNull() ?: return false
-    if (info.wideUrl == null) return false
-    return MetaConfidence.basis(SeriesShelf.episodeOf(item), info) != null
-}
-
-/** How tall the carousel is in a page [width] by [height]: wide, never most of the window. */
+/**
+ * How tall the carousel is in a page [width] by [height]: [FEATURED_HEIGHT_SHARE] of the window's
+ * height, never under [MIN_HEIGHT] nor over [MAX_HEIGHT]. It was the width's 0.42 up to 0.62 of
+ * the height, which on a 1080p window stood 636 dp tall and pushed Continue watching under the
+ * fold with its heading half over the picture (user, 2026-11-25: "a bit shorter carousel").
+ * The figure comes from the window alone, computed the same on every visit to Home and for the
+ * skeleton, so nothing on Home moves when pages load or when the page is come back to. [width] is
+ * kept for the callers' sake and no longer matters: the picture is as wide as the window anyway.
+ */
+@Suppress("UNUSED_PARAMETER")
 internal fun featuredHeight(width: Dp, height: Dp): Dp =
-    (width * 0.42f).coerceAtMost(height * 0.62f).coerceAtLeast(MIN_HEIGHT)
+    (height * FEATURED_HEIGHT_SHARE).coerceIn(MIN_HEIGHT, MAX_HEIGHT)
+
+internal const val FEATURED_HEIGHT_SHARE = 0.58f
 
 private const val ADVANCE_MS = 6_000
 
-/** How long the arrows stay up after a touch. */
-private const val TOUCH_ARROWS_MS = 4_000L
+/** How far into the next page a mouse drag has to carry the picture to turn to it. */
+private const val DRAG_TURN = 0.2f
+
+/** How long the pages hold still after a touch. */
+private const val TOUCH_HOLD_MS = 4_000L
 
 /** Wheel steps a sideways gesture has to move before it turns the page: half a notch. */
 private const val SWIPE_THRESHOLD = 0.5f
 
 /** A gap this long in the scroll events ends a gesture, its momentum included. */
 private const val SWIPE_QUIET_MS = 280L
-private val MIN_HEIGHT = 340.dp
-private val TOP_SCRIM = 96.dp
+internal val MIN_HEIGHT = 360.dp
+
+/** The tallest the carousel gets, on a big monitor. */
+internal val MAX_HEIGHT = 560.dp
+/**
+ * How far down the picture fades into the page from the top, where a window's buttons stand: a
+ * band across the whole width rather than the glow in the corner it replaced, which showed as a
+ * pale blot on the picture in the light theme.
+ */
+private val TOP_FADE = 48.dp
+
+/** The facts and the overview: a comfortable measure for three lines. */
+private val INFO_WIDTH = 560.dp
+
+/** The dots' row: a 44 dp target round the small marks. */
+private val DOTS_ROW = 44.dp
 private val WORDS_WIDTH = 640.dp
+
+/*
+ * The hero's words and buttons start on the page's gutter ([side]), the same left edge as the row
+ * headings and the cards under it (they had 10 dp more, which read as a misplaced block).
+ */
 
 /** Below Play, the foot of a page's words and buttons. */
 private val PAGE_FOOT = 12.dp
@@ -519,5 +701,6 @@ private val PAGE_FOOT = 12.dp
 /** Between a page's name and Play. */
 private val WORDS_GAP = 8.dp
 
-/** How long the carousel waits for its ranked order before showing the picks without it. */
-private const val RANK_WAIT_MS = 1_200L
+/** The most a title logo takes over the desktop's carousel. */
+private val DESKTOP_LOGO_MAX_WIDTH = 420.dp
+private val DESKTOP_LOGO_MAX_HEIGHT = 130.dp

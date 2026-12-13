@@ -20,6 +20,26 @@ class ExternalSubtitleTest {
     }
 
     @Test
+    fun `the language a side file's name gives is found, and a name without one gives none`() {
+        assertEquals("ar", ExternalSubtitle.languageOf("Film.2019.ar.srt"))
+        assertEquals("pt-br", ExternalSubtitle.languageOf("Film.pt-BR.srt"))
+        assertEquals("ara", ExternalSubtitle.languageOf("Film.ARA.ass"))
+        assertNull(ExternalSubtitle.languageOf("Film.srt"))
+        assertNull(ExternalSubtitle.languageOf("Film.2019.srt"))
+        assertNull(ExternalSubtitle.languageOf("Film.Arabic.srt"))
+    }
+
+    @Test
+    fun `a side file's track is found by its own id and not by a longer one`() {
+        assertTrue(ExternalSubtitle.isTrackId("external-1", "external-1"))
+        assertTrue(ExternalSubtitle.isTrackId("1:external-1", "external-1"))
+        assertFalse(ExternalSubtitle.isTrackId("external-12", "external-1"))
+        assertTrue(ExternalSubtitle.isTrackId("external-12 external-1", "external-1"))
+        assertFalse(ExternalSubtitle.isTrackId("3", "external-1"))
+        assertFalse(ExternalSubtitle.isTrackId(null, "external-1"))
+    }
+
+    @Test
     fun `media3 is told the type of every format it reads as it stands`() {
         assertEquals(ExternalSubtitle.MIME_SUBRIP, ExternalSubtitle.mimeTypeOf("srt"))
         assertEquals(ExternalSubtitle.MIME_SSA, ExternalSubtitle.mimeTypeOf("ASS"))
@@ -55,5 +75,19 @@ class ExternalSubtitleTest {
     fun `a stated frame rate in the first cue wins and is not shown`() {
         val srt = ExternalSubtitle.microDvdToSrt("{1}{1}50\n{50}{100}Hi\n", fps = 25.0)
         assertEquals("1\n00:00:01,000 --> 00:00:02,000\nHi\n\n", srt)
+    }
+
+    @Test
+    fun `a cue with an absurdly long frame number is skipped and the rest stay`() {
+        val big = "9".repeat(25)
+        val text = "{25}{50}One\n{$big}{50}Bad start\n{75}{$big}Bad end\n{75}{100}Two\n"
+        val srt = ExternalSubtitle.microDvdToSrt(text, fps = 25.0)
+        assertEquals(
+            "1\n00:00:01,000 --> 00:00:02,000\nOne\n\n" +
+                "2\n00:00:03,000 --> 00:00:04,000\nTwo\n\n",
+            srt,
+        )
+        assertEquals("", ExternalSubtitle.microDvdToSrt("{$big}{$big}x", fps = 25.0))
+        assertTrue(ExternalSubtitle.isMicroDvd("{25}{50}One"))
     }
 }

@@ -1,16 +1,29 @@
 package com.tmplayer.ui.downloads
 
+import com.tmplayer.ui.components.Haptic
+import com.tmplayer.ui.components.rememberHaptics
+import com.tmplayer.ui.components.ToastKind
+import com.tmplayer.ui.components.dropStaleArrowRepeats
 import com.tmplayer.ui.components.keepTopInSight
+import com.tmplayer.ui.components.softVerticalEdges
+import com.tmplayer.ui.components.PageTiles
+import com.tmplayer.ui.components.pageKeys
+import com.tmplayer.ui.components.pageTile
+import com.tmplayer.ui.components.rememberPageTiles
 import androidx.compose.foundation.BorderStroke
 import com.tmplayer.ui.theme.Danger
 import androidx.tv.material3.Text as TvText
 import androidx.tv.material3.MaterialTheme as TvTheme
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.focus.focusRestorer
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.FocusRequester
+import com.tmplayer.ui.components.rowAfterRemoving
 import androidx.compose.ui.draw.alpha
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.foundation.clickable
@@ -30,11 +43,12 @@ import com.tmplayer.ui.browse.TouchChipStrip
 import com.tmplayer.ui.browse.TouchFilterChip
 import com.tmplayer.ui.browse.TouchPage
 import com.tmplayer.ui.browse.TouchPageSpec
+import com.tmplayer.ui.browse.toTop
 import com.tmplayer.ui.browse.VideoPosterThumb
-import com.tmplayer.ui.components.FloatingBackButton
+import com.tmplayer.ui.components.PageHeader
+import com.tmplayer.ui.components.rememberMoved
 import com.tmplayer.ui.components.FloatingBarIcon
 import com.tmplayer.ui.components.FloatingChrome
-import com.tmplayer.ui.components.FloatingPageTitle
 import com.tmplayer.ui.components.LocalBottomChrome
 import com.tmplayer.ui.components.StickyActionBar
 import com.tmplayer.ui.components.rememberCompactChrome
@@ -54,12 +68,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyItemScope
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -71,12 +85,9 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -89,6 +100,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -107,6 +119,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.tmplayer.data.AndroidStorage
 import com.tmplayer.data.ContentProtection
 import com.tmplayer.data.DiskInfo
 import com.tmplayer.data.DiskSpace
@@ -118,9 +131,16 @@ import com.tmplayer.data.ResumeRecord
 import com.tmplayer.data.SettingsStore
 import com.tmplayer.data.ShareMedia
 import com.tmplayer.data.FreeUpSpace
+import com.tmplayer.data.FolderCopy
+import com.tmplayer.data.FolderExport
+import com.tmplayer.ui.components.FolderCopyConfirmDialog
+import com.tmplayer.ui.components.FolderCopyProgressDialog
+import com.tmplayer.ui.components.FolderCopyResultDialog
 import com.tmplayer.data.StorageChart
 import com.tmplayer.data.StorageSplit
-import com.tmplayer.ui.components.StorageDonutPanel
+import com.tmplayer.data.FreeUpReview
+import com.tmplayer.ui.components.FreeUpReviewDialog
+import com.tmplayer.ui.components.StorageOverview
 import com.tmplayer.data.Td
 import com.tmplayer.data.cancel
 import com.tmplayer.data.pause
@@ -133,9 +153,14 @@ import com.tmplayer.i18n.Translator
 import com.tmplayer.ui.components.BigEmpty
 import com.tmplayer.ui.components.ChoiceList
 import com.tmplayer.ui.components.ScrollToTop
+import com.tmplayer.ui.components.FastScroller
 import com.tmplayer.ui.components.TvConfirm
 import com.tmplayer.ui.components.isTouch
+import com.tmplayer.ui.components.rememberActionToast
 import com.tmplayer.ui.components.rememberToast
+import com.tmplayer.ui.components.PressTonalButton
+import com.tmplayer.ui.components.PressOutlinedButton
+import com.tmplayer.ui.components.PressIconButton
 import com.tmplayer.ui.i18n.LocalStrings
 import com.tmplayer.ui.icons.TmIcons
 import com.tmplayer.ui.nav.BackHandler
@@ -149,6 +174,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 
 /**
@@ -165,7 +191,7 @@ import kotlinx.coroutines.withContext
  * against the index; [fileId] is the TDLib id resolved against this session, for the rows TDLib
  * still holds.
  */
-private data class DownloadRow(
+internal data class DownloadRow(
     val key: String,
     val title: String,
     val bytes: Long,
@@ -196,40 +222,67 @@ private data class DownloadRow(
  * this screen from the drawer and a television from the rail, and every control on it has to be
  * findable with a D-pad as well as a thumb.
  *
- * Every row is a card, and every card carries its buttons underneath it at full width with their
- * names written on them: a card has an edge, so it is obvious where one video stops and the next
- * begins, and a named button is a thumb-sized target that cannot be mistaken for its neighbour.
+ * The page reads top to bottom (user, 2026-10-22): what TMPlayer uses and what is free, with the
+ * one Free up space, whose review is the only place anything here is cleared in bulk; what is
+ * coming down, while anything is; then the downloads with their order and Select. The settings
+ * that used to sit among them (Remove after watching) are in Settings' Storage.
+ *
+ * Every row is a card: a card has an edge, so it is obvious where one video stops and the next
+ * begins. On a phone a download's card plays on a tap and keeps the rest behind More; on a
+ * television its buttons stay underneath it with their names written on them.
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun DownloadsScreen(
     onPlay: (ResumeRecord) -> Unit,
     onBack: () -> Unit,
-    /** Opens on the cached videos rather than the downloads, for Settings' Cached videos row. */
-    openOnCached: Boolean = false,
     /**
-     * Opens with Free up space already up, for "Not enough space": a video was refused for room,
-     * so the device counts as short and Low storage mode is offered while it is off.
+     * Opens with Free up space's review already up: for "Not enough space", and for Settings'
+     * Storage, whose Free up space is this page's.
      */
     openFreeUp: Boolean = false,
+    /**
+     * A video was refused for room ("Not enough space"), so the device counts as short and the
+     * review leads with Low storage mode while it is off. False when Settings asked for the review.
+     */
+    askedForRoom: Boolean = openFreeUp,
+    /**
+     * Settings' Storage opened the review on this page: closing it without freeing anything goes
+     * back there, not to a Downloads page nobody asked for. Null when the review is this page's own.
+     */
+    onFreeUpClosed: (() -> Unit)? = null,
     /** The way on from an empty page: the chats, where every video has its Download. */
     onBrowse: (() -> Unit)? = null,
+    /** Beside it: Home, where a show's page has Download season. */
+    onDownloadSeason: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val settings = remember { SettingsStore(context) }
     val toast = rememberToast()
+    val play = rememberHaptics()
     // The kids lock (CP57) leaves out the chats it does not allow here too: a download from one
     // of them would otherwise be a way round it.
     val allowedChats by com.tmplayer.data.ChatGate.allowed.collectAsStateWithLifecycle()
     val allHistory by settings.downloadHistory.collectAsStateWithLifecycle(initialValue = emptyList())
     val history = remember(allHistory, allowedChats) { com.tmplayer.data.KidsLock.records(allHistory, allowedChats) }
-    val removeAfterWatching by settings.removeAfterWatching.collectAsStateWithLifecycle(initialValue = false)
+    // The page's order, remembered once for the page: newest, by name, or the largest first.
+    val downloadsSort by settings.downloadsSort.collectAsStateWithLifecycle(initialValue = com.tmplayer.data.DownloadShelf.Sort.Newest)
     // What is arriving and what is behind it, which the finished-downloads record knows nothing
     // about until the file has landed. In the order the videos were asked for, which is the order
     // they will arrive in, so the list does not reshuffle itself as the figures move.
     val activeMap by OfflineDownloads.active.collectAsStateWithLifecycle()
-    val active = remember(activeMap) { activeMap.values.sortedBy { it.order } }
+    // Smart downloads (WP-84): what each show's last pass said, and whether one runs now.
+    val keptReports by com.tmplayer.ui.browse.KeepNextDownloads.reports.collectAsStateWithLifecycle()
+    val keptRunning by com.tmplayer.ui.browse.KeepNextDownloads.running.collectAsStateWithLifecycle()
+    val keptShown = remember(keptReports, allowedChats) {
+        keptReports.values.filter { allowedChats?.contains(it.show.chatId) != false }.sortedBy { it.title.lowercase() }
+    }
+    // Cards cancelled inside their Undo window ([cancelRow]) are already gone from the page.
+    val cancelling = CancelWindow.shared
+    val active = remember(activeMap, cancelling.pending) {
+        activeMap.values.filter { it.fileId !in cancelling.pending }.sortedBy { it.order }
+    }
 
     // Each waiting video's place in the queue, worked out once for the list rather than once for
     // every row in it. See where it is read, below.
@@ -246,14 +299,15 @@ fun DownloadsScreen(
 
     var rows by remember { mutableStateOf<List<DownloadRow>>(emptyList()) }
     var cachedRows by remember { mutableStateOf<List<DownloadRow>>(emptyList()) }
+    // One list for what the viewer downloaded and what playing left behind (R2): the second wears an
+    // "Auto-saved" tag and a Keep action, and is otherwise a row like any other.
+    val everything = remember(rows, cachedRows) { rows + cachedRows }
     // Empty until the first measurement lands, never read during composition: reading the disk is
     // a blocking statvfs().
     var disk by remember { mutableStateOf(DiskInfo.EMPTY) }
     // The same measurement the Settings card draws, so the two panels cannot disagree about a
     // disk they are both looking at.
     var split by remember { mutableStateOf(StorageSplit.EMPTY) }
-    var confirmingClearAll by remember { mutableStateOf(false) }
-    var confirmingRemoveAfterWatching by remember { mutableStateOf(false) }
     // Which row the viewer pressed Delete on, and therefore what the dialog is about to remove.
     // The row rather than a bare boolean, because the dialog has to name the video: nothing here
     // may be deleted without being named first.
@@ -265,8 +319,8 @@ fun DownloadsScreen(
     var picking by remember { mutableStateOf(false) }
     // Which tab is up. Opens on whichever has something in it: somebody who just queued three
     // videos wants the queue, and somebody opening this on a quiet phone wants what they have.
-    var tab by rememberSaveable { mutableStateOf(if (openOnCached) CACHED else COMPLETED) }
-    var landedOnATab by rememberSaveable { mutableStateOf(openOnCached) }
+    var tab by rememberSaveable { mutableStateOf(COMPLETED) }
+    var landedOnATab by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(active.isNotEmpty()) {
         if (landedOnATab) return@LaunchedEffect
         if (active.isNotEmpty()) tab = ONGOING
@@ -274,44 +328,154 @@ fun DownloadsScreen(
     }
     var confirmingDeleteMany by remember { mutableStateOf(false) }
 
-    // A phone and a tablet draw one page: what is downloading (only while something is), what is
-    // downloaded, grouped by show, and Recently played folded away at the foot. The television
-    // keeps its three tabs (see [TvDownloads]): a remote steps through one short list at a time
-    // better than down one long page, and its tabs are the first thing it lands on.
+    // A phone and a tablet draw one page: what is downloading (only while something is), then one
+    // list of what is on this phone, grouped by show. The television keeps its two tabs (see
+    // [TvDownloads]): a remote steps through one short list at a time better than down one long
+    // page, and its tabs are the first thing it lands on.
     val onePage = isTouch()
-    // Settings' Recently played row opens the page with that section unfolded and in view.
-    var cachedOpen by rememberSaveable { mutableStateOf(openOnCached) }
     var freeingUp by remember { mutableStateOf(false) }
+    // One-shot: the first close goes back to Settings; freeing something or a later open stays here.
+    var closeReturns by remember { mutableStateOf(true) }
+    // A Free up space run under way, and the line it left: what it freed, and what it had to leave.
+    var freeUpBusy by remember { mutableStateOf(false) }
+    var freeUpResult by remember { mutableStateOf<String?>(null) }
+    // Turned on from the review: the line there then says it is on rather than vanishing.
+    var lowStorageTurned by remember { mutableStateOf(false) }
     // Deletes so far, for the television's page to put the remote back on its tab after each.
     var deleted by remember { mutableStateOf(0) }
-    var confirmingClearCached by remember { mutableStateOf(false) }
-    var confirmingClearPictures by remember { mutableStateOf(false) }
-    var confirmingDeleteUnfinished by remember { mutableStateOf(false) }
+    // The row the remote goes to once the row it was on has left the list (deleted, cancelled):
+    // the next one down, else the one above, and the tab only when none is left. Asked again with
+    // each removal ([rowFocusAsked]), so the same row can be the answer twice running.
+    var rowFocusKey by remember { mutableStateOf<String?>(null) }
+    var rowFocusAsked by remember { mutableStateOf(0) }
+    val rowFocus = remember { FocusRequester() }
+    val remote = !isTouch()
+    // The rows a Page or Channel key can land on (WP-12), by their lazy item key.
+    val pageTiles = rememberPageTiles(settings)
+    // The row the player was opened from: when the player closes the remote is on it again, not on
+    // whatever the window picked (R2, "Back from the player returns focus to the opener").
+    val opener = rememberOpenerMemory()
+    RestoreOpenerOnResume(opener) { key ->
+        if (remote) {
+            rowFocusKey = key
+            rowFocusAsked++
+        }
+    }
+    // A row of the list, wearing the requester when it is the one the remote goes to next.
+    val focusTarget: @Composable (String, @Composable () -> Unit) -> Unit = { key, card ->
+        Box(Modifier.pageTile(pageTiles, key).then(if (remote && key == rowFocusKey) Modifier.focusRequester(rowFocus) else Modifier)) { card() }
+    }
+
+    /**
+     * Once [gone] has been taken out (the list read again), the remote goes to the row after it
+     * in [before], the order the list showed it in, or the one before it; to the tab when none
+     * is left. A row that is still there (its file would not delete) keeps the remote itself.
+     */
+    fun landAfterRemoving(before: List<String>, gone: String, now: Set<String>) {
+        if (!remote) return
+        val next = rowAfterRemoving(before, gone, now)
+        if (next == null) {
+            deleted++
+        } else {
+            rowFocusKey = next
+            rowFocusAsked++
+        }
+    }
+    LaunchedEffect(rowFocusAsked) {
+        if (rowFocusAsked == 0 || rowFocusKey == null) return@LaunchedEffect
+        // The row is composed a frame or two after the list changes; a request before then is lost.
+        repeat(ROW_FOCUS_TRIES) {
+            withFrameNanos { }
+            if (runCatching { rowFocus.requestFocus() }.getOrDefault(false)) {
+                rowFocusKey = null
+                return@LaunchedEffect
+            }
+        }
+        // Not on screen after all: the tab, as before.
+        rowFocusKey = null
+        deleted++
+    }
     // Initially on, so the line that offers it does not flash in before the setting is read.
     val lowStorageOn by settings.lowStorageMode.collectAsStateWithLifecycle(initialValue = true)
     // Free up space opened by "Not enough space" opens once, when the figures are in.
     var freeUpOpened by rememberSaveable { mutableStateOf(false) }
-    // The downloads that stopped part way or are still arriving, with what each holds here. What
-    // "Delete unfinished downloads" removes, and what the chart's Unfinished part measures.
+    // The downloads that stopped part way or are still arriving, with what each holds here: the
+    // review's Unfinished group, where the ones still coming down are listed as kept.
     val unfinished = remember(active) {
-        active.filter { it.stage != OfflineDownloads.Stage.Moving && it.downloadedBytes > 0 }
+        active.filter { it.downloadedBytes > 0 }
     }
     val listState = rememberLazyListState()
-    // Where the Recently played heading sits in the list, written as the list is laid out, so
-    // the page can scroll to it when it opens on that section.
-    val cachedHeadingAt = remember { intArrayOf(-1) }
+    // The list's own height, which an empty section's message takes a share of as its least.
+    val viewportPx by remember(listState) { derivedStateOf { listState.layoutInfo.viewportSize.height } }
+    val viewport = with(androidx.compose.ui.platform.LocalDensity.current) { viewportPx.toDp() }
 
     fun leavePicking() {
         picking = false
         picked = emptySet()
     }
 
+    // Save to folder. Its steps live in FolderExport, not here, so a rotation or the app going to
+    // the background loses none of them: the question, the progress, the result. The screen only
+    // draws them, and counts itself as watching so the end is not also said in the shade.
+    val folder by FolderExport.state.collectAsStateWithLifecycle()
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        FolderExport.watchers.incrementAndGet()
+        onDispose { FolderExport.watchers.decrementAndGet() }
+    }
+    var removeAfterSaving by rememberSaveable { mutableStateOf(false) }
+    // The folder the picker came back with, handled further down once the rows are counted.
+    var pickedTree by remember { mutableStateOf<android.net.Uri?>(null) }
+    // Offered where there is a folder picker that works: every phone and tablet. A television's
+    // "picker" is a stub that answers Cancel at once (Android TV ships no DocumentsUI), so there
+    // the button says why it cannot instead.
+    val touch = isTouch()
+    val canSaveToFolder = remember(touch) {
+        touch && android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT_TREE)
+            .resolveActivity(context.packageManager) != null
+    }
+    // Save to gallery: Movies/TMPlayer through MediaStore, Android 10 and later, on a phone or
+    // tablet (a television has no gallery anyone looks at).
+    val canSaveToGallery = touch && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q
+    // Open folder (Raju pass 2, 7.5), as the desktop has it: only where the downloads are in a folder
+    // the viewer picked, the one place a file manager may browse. In the app's own storage there is
+    // nothing to open, and Keep's Save to folder and gallery are the way out of it.
+    val downloadsFolder = remember(touch, AndroidStorage.currentRoot) {
+        if (touch) com.tmplayer.data.OpenDownloadsFolder.target(context) else null
+    }
+    val openDownloadsFolder: (() -> Unit)? = downloadsFolder?.let { tree ->
+        {
+            if (!com.tmplayer.data.OpenDownloadsFolder.open(context, tree)) toast(L.downloadsOpenFolderFailed, ToastKind.Error, byPress = true)
+        }
+    }
+    var explainingNoFolder by remember { mutableStateOf(false) }
+    val folderPicker = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocumentTree(),
+    ) { tree ->
+        if (tree == null) {
+            FolderExport.pendingKeys = null
+            FolderExport.dropPreparing()
+        } else {
+            pickedTree = tree
+        }
+    }
+
     // Only the rows that are still on the list. A selection that outlived its videos would offer
     // to delete or share things that are no longer there.
-    val chosen = remember(picked, rows) { rows.filter { it.key in picked } }
+    val chosen = remember(picked, everything) { everything.filter { it.key in picked } }
+    // The selection's running total, and a warning when it is more than the room left in the
+    // folder saved to last (read off the main thread: it is a statfs()).
+    val chosenBytes = remember(chosen) { chosen.sumOf { it.bytes } }
+    var lastFolderFree by remember { mutableStateOf<Pair<String, Long>?>(null) }
+    LaunchedEffect(picking, folder.outcome) {
+        if (picking) lastFolderFree = withContext(Dispatchers.IO) { FolderExport.lastFolderFree() }
+    }
+    val chosenSize = if (chosen.isEmpty()) null else Translator.messages.formatter.bytes(chosenBytes)
+    val chosenWarning = lastFolderFree?.takeIf { chosen.isNotEmpty() && chosenBytes > it.second }?.let { (name, free) ->
+        L.downloadsSaveToFolderOverLast(free = Translator.messages.formatter.bytes(free), folder = name)
+    }
 
-    // Every row, because every row is a download.
-    val shown = rows
+    // Every row of the one list: a selection never reaches further than what the page shows.
+    val shown = everything
 
     // A selection belongs to the tab it was made on. Carried across, its bar would sit under a
     // list of downloads it says nothing about.
@@ -343,7 +507,7 @@ fun DownloadsScreen(
         // the disk, and TDLib knows nothing about it any more.
         when (val state = LocalDownloads.stateOf(record)) {
             LocalDownloads.FileState.Present -> {
-                val bytes = java.io.File(record.localPath!!).length()
+                val bytes = com.tmplayer.data.LocalVideo.of(null, record.localPath)?.length() ?: 0L
                 return row.copy(bytes = bytes, complete = true, state = state)
             }
             LocalDownloads.FileState.Missing -> return row.copy(state = state)
@@ -471,7 +635,7 @@ fun DownloadsScreen(
                 return@launch
             }
             runCatching { context.startActivity(intent) }
-                .onFailure { toast(L.downloadsNoShareApp) }
+                .onFailure { toast(L.downloadsNoShareApp, ToastKind.Error, byPress = true) }
             leavePicking()
         }
     }
@@ -496,7 +660,7 @@ fun DownloadsScreen(
         // and a delete through it removes nothing while the row still leaves the list.
         val fileId = runCatching { Td.currentFileId(record.chatId, record.messageId, record.fileId) }
             .getOrDefault(record.fileId)
-        runCatching { Td.deleteFile(fileId) }
+        val _ = runCatching { Td.deleteFile(fileId) }
         val left = runCatching { Td.localDownloadedBytes(fileId) }.getOrDefault(0L)
         if (left > 0) return@withContext false
         if (row.cached) {
@@ -520,43 +684,12 @@ fun DownloadsScreen(
                 return@launch
             }
             OfflineDownloads.start(context, row.record.toMediaItem().copy(fileId = row.fileId), row.chatTitle)
-            toast(if (row.cached) L.downloadsSavingTitle(title = row.title) else L.downloadsResumingTitle(title = row.title))
+            // Not said: the row moves to Downloading, or its bar starts moving again.
             if (row.cached) {
                 tab = ONGOING
                 // The page's Downloading section is at the top: show it arriving there.
                 if (onePage) listState.animateScrollToItem(0)
             }
-        }
-    }
-
-    /**
-     * Free up space: every recently played video, through the cache's own rules, and the
-     * unmatched files listed beside them. The cache's own sweep spares a file it cannot place and
-     * one written in the last minutes; the ones listed here were measured and shown, so they go.
-     */
-    fun clearCached() {
-        scope.launch {
-            val freed = split.cachedBytes
-            val strays = split.strays
-            withContext(Dispatchers.IO) {
-                runCatching { com.tmplayer.data.WatchCache.clearAll(context) }
-                strays.forEach { runCatching { com.tmplayer.data.WatchCache.forget(context, it) } }
-            }
-            refresh(history)
-            toast(L.settingsFreed(size = Translator.messages.formatter.bytes(freed)))
-        }
-    }
-
-    /** Free up space: thumbnails, previews and the online posters, which come back as the viewer browses. */
-    fun clearPictures() {
-        scope.launch {
-            val freed = split.pictureBytes
-            withContext(Dispatchers.IO) {
-                runCatching { Td.clearPicturesAndPreviews() }
-                runCatching { com.tmplayer.online.OnlineMetadata.current?.purgeImages() }
-            }
-            refresh(history)
-            toast(L.settingsFreed(size = Translator.messages.formatter.bytes(freed)))
         }
     }
 
@@ -568,50 +701,252 @@ fun DownloadsScreen(
     suspend fun dropUnfinished(fileId: Int) {
         OfflineDownloads.cancel(context, fileId)
         withContext(Dispatchers.IO) {
-            runCatching { Td.cancelDownload(fileId) }
-            if (cachedRows.none { it.fileId == fileId }) runCatching { Td.deleteFile(fileId) }
+            val _ = runCatching { Td.cancelDownload(fileId) }
+            if (cachedRows.none { it.fileId == fileId }) { val _ = runCatching { Td.deleteFile(fileId) } }
         }
     }
 
-    /** Free up space: every unfinished download, stopped and its bytes deleted. */
-    fun deleteUnfinished() {
+    // Free up space's review, from the same measurement the page draws: the groups in the order
+    // the sheet lists them, each item keyed as its row is. A download still coming down, and a
+    // file open in the player, are listed as kept rather than left out, so the figures add up.
+    val reviewSections = remember(rows, cachedRows, split, unfinished) {
+        val coming = unfinished.map { it.fileId }.toSet()
+        fun playing(fileId: Int) = if (com.tmplayer.data.WatchCache.isPlaying(fileId)) FreeUpReview.Lock.Playing else null
+        val recent = com.tmplayer.data.StorageLedger.oncePerFile(cachedRows.filter { it.fileId !in coming }, { it.fileId }, { it.bytes })
+        val kept = rows.filter { !it.missing && it.bytes > 0 }.sortedByDescending { it.bytes }
+        listOf(
+            FreeUpReview.Section(
+                FreeUpReview.Group.Unfinished,
+                unfinished.sumOf { it.downloadedBytes },
+                items = unfinished.map { p ->
+                    val busy = p.stage == OfflineDownloads.Stage.Running || p.stage == OfflineDownloads.Stage.Moving
+                    FreeUpReview.Item(
+                        key = p.fileId.toString(),
+                        title = com.tmplayer.data.VideoCorrections.titleFor(p.request.chatId, p.request.messageId, p.title),
+                        bytes = p.downloadedBytes,
+                        lock = if (busy) FreeUpReview.Lock.Downloading else null,
+                    )
+                },
+            ),
+            FreeUpReview.Section(
+                FreeUpReview.Group.Recent,
+                recent.sumOf { it.bytes },
+                count = recent.size,
+                items = recent.map { FreeUpReview.Item(it.key, it.title, it.bytes, playing(it.fileId)) },
+            ),
+            FreeUpReview.Section(
+                FreeUpReview.Group.Unmatched,
+                split.strayBytes,
+                items = split.strays.map { FreeUpReview.Item(it.path, it.title, it.bytes) },
+            ),
+            FreeUpReview.Section(FreeUpReview.Group.Pictures, split.pictureBytes),
+            FreeUpReview.Section(
+                FreeUpReview.Group.Downloads,
+                kept.sumOf { it.bytes },
+                items = kept.map { FreeUpReview.Item(it.key, it.title, it.bytes, playing(it.fileId)) },
+            ),
+        )
+    }
+
+    /**
+     * Free up space: what the review has ticked, group by group, each through the one way this
+     * page removes that kind of thing. A download that started again, or a file the player opened,
+     * since the sheet was drawn is left and counted as left. Once started it runs to the end even
+     * if the page goes, so a file is never half handled; the line it leaves says what it freed.
+     */
+    fun freeUp(picks: FreeUpReview.Picks) {
+        if (freeUpBusy) return
+        val sections = reviewSections
+        val keptRows = rows
+        val recentRows = cachedRows
+        val strays = split.strays
+        freeingUp = false
+        closeReturns = false
+        freeUpBusy = true
+        freeUpResult = null
         scope.launch {
-            val these = unfinished.toList()
-            val freed = these.sumOf { it.downloadedBytes }
-            these.forEach { dropUnfinished(it.fileId) }
+            val outcome = withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+                var freed = 0L
+                var skipped = 0
+                for (section in sections) {
+                    when (section.group) {
+                        FreeUpReview.Group.Unfinished -> FreeUpReview.picked(picks, section).forEach { item ->
+                            val now = OfflineDownloads.active.value.values.firstOrNull { it.fileId.toString() == item.key }
+                            when {
+                                now == null -> Unit
+                                now.stage == OfflineDownloads.Stage.Running || now.stage == OfflineDownloads.Stage.Moving -> skipped++
+                                else -> {
+                                    dropUnfinished(now.fileId)
+                                    // Counted once its bytes are gone: a part file that is also the
+                                    // recently played video is kept for that, and frees nothing.
+                                    if (runCatching { Td.localDownloadedBytes(now.fileId) }.getOrDefault(0L) > 0) skipped++ else freed += item.bytes
+                                }
+                            }
+                        }
+                        FreeUpReview.Group.Recent, FreeUpReview.Group.Downloads -> {
+                            val pool = if (section.group == FreeUpReview.Group.Recent) recentRows else keptRows
+                            FreeUpReview.picked(picks, section).forEach { item ->
+                                val row = pool.firstOrNull { it.key == item.key } ?: return@forEach
+                                when {
+                                    com.tmplayer.data.WatchCache.isPlaying(row.fileId) -> skipped++
+                                    runCatching { removeOne(row) }.getOrDefault(false) -> freed += item.bytes
+                                    else -> skipped++
+                                }
+                            }
+                        }
+                        FreeUpReview.Group.Unmatched -> FreeUpReview.picked(picks, section).forEach { item ->
+                            val stray = strays.firstOrNull { it.path == item.key } ?: return@forEach
+                            if (runCatching { com.tmplayer.data.WatchCache.forget(context, stray) }.getOrDefault(false)) freed += item.bytes else skipped++
+                        }
+                        // What the clear really gave back, measured again after it (Q2).
+                        FreeUpReview.Group.Pictures -> if (FreeUpReview.wholePicked(picks, section)) {
+                            freed += runCatching { com.tmplayer.data.StorageLedger.clearPictures() }.getOrDefault(0L)
+                        }
+                    }
+                }
+                FreeUpReview.Outcome(freed, skipped)
+            }
             refresh(history)
-            toast(L.settingsFreed(size = Translator.messages.formatter.bytes(freed)))
+            freeUpBusy = false
+            freeUpResult = com.tmplayer.ui.components.freeUpResult(outcome)
+            // The button the remote was on may be off now (nothing left to free): back to the tab.
+            deleted++
         }
     }
 
-    /** Free up space: Low storage mode on, which deletes nothing. */
-    fun turnOnLowStorage() {
+    fun delete(row: DownloadRow, done: () -> Unit = {}) {
         scope.launch {
-            runCatching { settings.setLowStorageMode(true) }
-            toast(L.downloadsFreeLowStorageDone(mode = L.settingsLowStorage))
-        }
-    }
-
-    fun delete(row: DownloadRow) {
-        scope.launch {
-            if (!removeOne(row)) toast(L.downloadsDeleteFailed(file = row.title))
+            if (!removeOne(row)) toast(L.downloadsDeleteFailed(file = row.title), ToastKind.Error, byPress = true)
             refresh(history)
+            done()
         }
     }
 
     /** A row whose file is gone: there is nothing to confirm deleting, only a record to drop. */
-    fun removeMissing(row: DownloadRow) {
+    /**
+     * Download again on a row whose file went (HX21): the message as Telegram has it now, through
+     * the same plan as any Download (room first, saving allowed). A message gone for good says so
+     * and keeps the row for Remove; no answer says Telegram could not be reached. The row stays
+     * until the new file lands, which writes the record again.
+     */
+    fun downloadAgain(row: DownloadRow) {
+        scope.launch {
+            when (val lookup = Td.lookupMedia(row.record.chatId, row.record.messageId)) {
+                is com.tmplayer.data.MessageLookup.Found -> {
+                    if (!lookup.item.canBeSaved) {
+                        toast(ContentProtection.NOT_SAVABLE)
+                        return@launch
+                    }
+                    com.tmplayer.ui.browse.queueDownloads(context, settings, listOf(lookup.item), byPress = true) { row.chatTitle }?.let(toast)
+                }
+                is com.tmplayer.data.MessageLookup.Gone -> toast(com.tmplayer.data.GoneVideos.openMessage(lookup.reason))
+                com.tmplayer.data.MessageLookup.Unreachable -> toast(L.errorsOffline)
+            }
+        }
+    }
+
+    fun removeMissing(row: DownloadRow, done: () -> Unit = {}) {
         scope.launch {
             withContext(Dispatchers.IO) { settings.forgetDownload(row.record.chatId, row.record.messageId) }
-            toast(L.downloadsRemovedTitle(title = row.title))
+            // The row leaving is the answer.
             refresh(history)
+            done()
+        }
+    }
+
+    /**
+     * Save to folder (one video or a selection): the system's folder picker, then the
+     * confirmation with the sizes and the room there (FolderExport.prepare), then the copy with its
+     * progress and Cancel, then a toast for a whole run or a dialog that names everything skipped,
+     * failed or stopped. The downloads stay where they are unless the confirmation's "Remove from
+     * TMPlayer's downloads after saving" was ticked.
+     */
+    fun saveToFolder(ticked: List<DownloadRow>) {
+        if (ticked.isEmpty()) return
+        if (!canSaveToFolder) {
+            explainingNoFolder = true
+            return
+        }
+        if (FolderExport.busy) {
+            toast(L.downloadsSaveToFolderBusy)
+            return
+        }
+        scope.launch {
+            // One video from a chat that forbids saving is said at once, before any picker opens.
+            if (ticked.size == 1 && !Td.maySave(ticked[0].record.chatId, ticked[0].record.messageId)) {
+                toast(ContentProtection.NOT_SAVABLE)
+                return@launch
+            }
+            FolderExport.pendingKeys = ticked.map { it.key }
+            runCatching { folderPicker.launch(null) }.onFailure {
+                FolderExport.pendingKeys = null
+                explainingNoFolder = true
+            }
+        }
+    }
+
+    /**
+     * Save to gallery (one video or a selection): as Save to folder without the picker, so the
+     * confirmation with the sizes and the room left comes up at once, then the copy with its
+     * progress here and in the notification, then the same toast or summary.
+     */
+    fun saveToGallery(ticked: List<DownloadRow>) {
+        if (ticked.isEmpty() || !canSaveToGallery) return
+        if (FolderExport.busy) {
+            toast(L.downloadsSaveBusy)
+            return
+        }
+        val candidates = ticked.map { row ->
+            FolderExport.Candidate(row.key, row.record, row.fileId, row.title, whole = !row.cached && !row.missing && row.complete)
+        }
+        com.tmplayer.platform.Background.scope.launch {
+            // One video from a chat that forbids saving is said at once, with no question first.
+            if (ticked.size == 1 && !Td.maySave(ticked[0].record.chatId, ticked[0].record.messageId)) {
+                withContext(Dispatchers.Main) { toast(ContentProtection.NOT_SAVABLE) }
+                return@launch
+            }
+            FolderExport.prepare(context.applicationContext, null, candidates, settings)
+        }
+    }
+
+    // The picker's answer, once the rows it was opened for are on the list again (after a
+    // rotation they are measured afresh). A row deleted meanwhile is simply not in the plan.
+    LaunchedEffect(pickedTree, counted) {
+        val tree = pickedTree ?: return@LaunchedEffect
+        if (!counted) return@LaunchedEffect
+        pickedTree = null
+        val keys = FolderExport.pendingKeys.orEmpty().toSet()
+        FolderExport.pendingKeys = null
+        val chosenNow = everything.filter { it.key in keys }
+        if (chosenNow.isEmpty()) return@LaunchedEffect
+        val candidates = chosenNow.map { row ->
+            FolderExport.Candidate(row.key, row.record, row.fileId, row.title, whole = !row.cached && !row.missing && row.complete)
+        }
+        // Off the screen's own scope: the list is measured again on the way back from the picker,
+        // which restarts this effect, and a preparation tied to it was cancelled half way and
+        // reported as a lost folder (POCO M2 Pro, 2026-10-22). Its answer arrives through
+        // FolderExport.state whatever the screen does meanwhile.
+        com.tmplayer.platform.Background.scope.launch {
+            FolderExport.prepare(context.applicationContext, tree, candidates, settings)
+        }
+    }
+
+    // The end of a run: a toast when every video went, the dialog otherwise. The list is measured
+    // again either way, since a removal after saving changes it.
+    LaunchedEffect(folder.outcome) {
+        val outcome = folder.outcome ?: return@LaunchedEffect
+        if (outcome.copied > 0) leavePicking()
+        if (outcome.moved > 0) refresh(history)
+        if (outcome.clean) {
+            toast(outcome.headline + (if (outcome.moved > 0) ". " + L.downloadsSaveToFolderMoved(count = outcome.moved) else ""))
+            FolderExport.consume()
         }
     }
 
     fun deleteMany(these: List<DownloadRow>) {
         scope.launch {
             val stuck = these.filterNot { removeOne(it) }
-            stuck.firstOrNull()?.let { toast(L.downloadsDeleteFailed(file = it.title)) }
+            stuck.firstOrNull()?.let { toast(L.downloadsDeleteFailed(file = it.title), ToastKind.Error, byPress = true) }
             leavePicking()
             refresh(history)
         }
@@ -621,66 +956,136 @@ fun DownloadsScreen(
     // The episodes of one show sit together under its name, in watching order, and every other
     // video stands on its own, newest first. The rows
     // and every action on them are the tabs' own; only the order and the headings are new.
-    val shelf = remember(rows) {
-        com.tmplayer.data.DownloadShelf.arrange(rows, { it.record.toMediaItem() }, { it.key }, { it.record.updatedAt })
+    val shelf = remember(everything, downloadsSort) {
+        com.tmplayer.data.DownloadShelf.arrange(everything,{ it.record.toMediaItem() }, { it.key }, { it.record.updatedAt }, sort = downloadsSort)
     }
-    val keptCard: @Composable (DownloadRow) -> Unit = { row ->
+    // The downloads' rows in the order the list shows them, for where the remote goes after one.
+    val keptOrder = remember(shelf) {
+        shelf.flatMap { entry ->
+            when (entry) {
+                is com.tmplayer.data.DownloadShelf.Entry.Single -> listOf(entry.row.key)
+                is com.tmplayer.data.DownloadShelf.Entry.Show -> entry.episodes.map { it.key }
+            }
+        }
+    }
+    // Read once the removal has run, when the list composed earlier is out of date.
+    fun keptNow(): Set<String> = everything.mapTo(HashSet()) { it.key }
+    fun activeNow(): Set<String> = OfflineDownloads.active.value.values.mapTo(HashSet()) { "active_${it.fileId}" }
+    val activeOrder = remember(active) { active.map { "active_${it.fileId}" } }
+    // Cancel on a touch screen is undoable (7.2): the card leaves at once and the download waits,
+    // paused, with its part file, for [CANCEL_UNDO_MS]; Undo brings the card back and resumes it, and
+    // only after the window is the part file deleted. Each cancel has a token, so an Undo and a
+    // second Cancel never finish one another's window. The window outlives the page: rotating or
+    // leaving inside it still ends with the part file deleted, as the card promised.
+    val undoToast = rememberActionToast()
+    // A remote cannot reach a toast, so there Cancel asks first when the download is running (a
+    // running one has bytes to lose); on Yes the row goes with the remote on it, on to the next one down.
+    val stopRow: (OfflineDownloads.Progress) -> Unit = { progress ->
+        val before = activeOrder
+        scope.launch {
+            dropUnfinished(progress.fileId)
+            // The download service takes it off the queue a moment after it is asked to.
+            kotlinx.coroutines.withTimeoutOrNull(ROW_GONE_WAIT_MS) {
+                OfflineDownloads.active.first { queue -> queue.values.none { it.fileId == progress.fileId } }
+            }
+            landAfterRemoving(before, "active_${progress.fileId}", activeNow())
+        }
+    }
+    val askStop = com.tmplayer.ui.components.rememberStopDownload(stop = stopRow)
+    val cancelRow: (OfflineDownloads.Progress) -> Unit = { progress ->
+        // A failed card's word is Dismiss: nothing is running, so there is nothing to bring back.
+        if (touch && progress.stage != OfflineDownloads.Stage.Failed) {
+            val id = progress.fileId
+            val wasPaused = progress.stage == OfflineDownloads.Stage.Paused
+            OfflineDownloads.pause(context, id)
+            val token = cancelling.begin(id)
+            undoToast(L.downloadsCancelled, L.browseUndo, byPress = true) {
+                if (cancelling.undo(id, token) && !wasPaused) OfflineDownloads.resume(context, id)
+            }
+            // Not the page's scope: that dies with the page or a rotation, and the window must end
+            // either way with the part file gone.
+            cancelling.schedule(com.tmplayer.platform.Background.scope, CANCEL_UNDO_MS, id, token, ::dropUnfinished)
+        } else {
+            askStop(progress)
+        }
+    }
+    // Newest, Name and Largest over the downloads, once there are two to put in order.
+    // Play random, beside them: one of the finished downloads, unwatched first, never the one that
+    // just played (PlayRandom). Nothing for a list with no finished video.
+    val watchedStore = remember(context) { com.tmplayer.data.WatchedStore(context) }
+    val watchedNow by remember(watchedStore) { watchedStore.watched }.collectAsStateWithLifecycle(initialValue = emptyMap())
+    val playRandom: (() -> Unit)? = everything.filter { it.complete && !it.missing && it.bytes > 0 }.takeIf { it.isNotEmpty() }?.let { playable ->
+        {
+            com.tmplayer.data.PlayRandom.next(
+                scope = com.tmplayer.data.PlayRandom.DOWNLOADS_SCOPE,
+                items = playable,
+                id = { it.key },
+                watched = { SettingsStore.progressKey(it.record.chatId, it.record.messageId) in watchedNow },
+            )?.let { onPlay(it.record) }
+        }
+    }
+    val sortChips: @Composable () -> Unit = {
+        DownloadsSortChips(downloadsSort, playRandom) { picked -> scope.launch { settings.setDownloadsSort(picked) } }
+    }
+    val keptCard: @Composable (DownloadRow) -> Unit = { row -> focusTarget(row.key) {
         DownloadCard(
             row = row,
             picking = picking,
             checked = row.key in picked,
-            onPlay = { if (row.partial) saveToDownloads(row) else onPlay(row.record) },
+            // An auto-saved video plays as it is, part loaded or not: Keep is its own button.
+            onPlay = {
+                if (row.partial && !row.cached) {
+                    saveToDownloads(row)
+                } else {
+                    opener.opened(row.key)
+                    onPlay(row.record)
+                }
+            },
+            onKeep = if (row.cached) ({ saveToDownloads(row) }) else null,
             onShare = { share(listOf(row)) },
-            onDelete = { if (row.missing) removeMissing(row) else confirmingDelete = row },
+            // A phone's card has room for it as a square beside Delete; a television's card stays
+            // Watch, Share and Delete, and its heading's Save to folder says why it cannot.
+            onSaveToFolder = if (canSaveToFolder) ({ saveToFolder(listOf(row)) }) else null,
+            onSaveToGallery = if (canSaveToGallery) ({ saveToGallery(listOf(row)) }) else null,
+            onDownloadAgain = { downloadAgain(row) },
+            onDelete = {
+                if (row.missing) {
+                    val before = keptOrder
+                    removeMissing(row) { landAfterRemoving(before, row.key, keptNow()) }
+                } else {
+                    confirmingDelete = row
+                }
+            },
             onToggle = { picked = if (row.key in picked) picked - row.key else picked + row.key },
             onHold = {
                 picking = true
                 picked = picked + row.key
             },
         )
+    } }
+    // What "Auto-saved" means, once, over the list that has such a video in it.
+    // Closable for good; a closed note takes no list item at all.
+    val autoSavedState = com.tmplayer.ui.components.rememberNoteDismissal(com.tmplayer.data.CardIds.NOTE_AUTO_SAVED)
+    val autoSavedNote: @Composable () -> Unit = {
+        com.tmplayer.ui.components.DismissibleNote(
+            com.tmplayer.data.CardIds.NOTE_AUTO_SAVED,
+            L.downloadsAutoSavedNote,
+            Modifier.padding(start = TEXT_EDGE, end = TEXT_EDGE, top = 4.dp, bottom = 4.dp),
+            dismissal = autoSavedState,
+        )
     }
-    // What a press on each part of the storage chart's legend does: the part's own way to free it,
-    // or the list it is on. The device's other apps and its free space are not TMPlayer's to act on.
-    val chartActions: Map<StorageChart.Part, () -> Unit> = buildMap {
-        if (rows.isNotEmpty()) {
-            put(StorageChart.Part.Downloads) {
-                tab = COMPLETED
-                picking = true
-            }
-        }
-        if (unfinished.isNotEmpty()) put(StorageChart.Part.Unfinished) { confirmingDeleteUnfinished = true }
-        if (split.cachedBytes > 0) put(StorageChart.Part.Recent) { confirmingClearCached = true }
-        if (split.strays.isNotEmpty()) {
-            put(StorageChart.Part.Unmatched) {
-                tab = CACHED
-                if (onePage) {
-                    cachedOpen = true
-                    scope.launch {
-                        withFrameNanos { }
-                        if (cachedHeadingAt[0] > 0) runCatching { listState.animateScrollToItem(cachedHeadingAt[0]) }
-                    }
-                }
-            }
-        }
-        if (split.pictureBytes > 0) put(StorageChart.Part.Pictures) { confirmingClearPictures = true }
-    }
+    // The top of the page: what TMPlayer uses and what is free, and the one Free up space. Every
+    // way to clear a part of it (the chart's legend, the cards' Delete on Recently played and the
+    // unmatched files, Delete all) is in the review this opens.
     val storageCard: @Composable () -> Unit = {
         StorageSummary(
             figures = split.chart(disk),
             measured = counted && disk.totalBytes > 0,
-            actions = chartActions,
-            onFreeUp = { freeingUp = true },
+            nothingToFree = FreeUpReview.nothingToFree(reviewSections),
+            busy = freeUpBusy,
+            result = freeUpResult,
+            onFreeUp = { if (!freeUpBusy) freeingUp = true },
         )
-    }
-    // An unmatched file, measured and named by what the disk knows of it, with Delete.
-    val strayCard: @Composable (com.tmplayer.data.WatchCacheRules.Stray) -> Unit = { stray ->
-        StrayCard(stray) {
-            scope.launch {
-                val gone = withContext(Dispatchers.IO) { com.tmplayer.data.WatchCache.forget(context, stray) }
-                if (gone) toast(L.settingsFreed(size = Translator.messages.formatter.bytes(stray.bytes)))
-                refresh(history)
-            }
-        }
     }
     // What each of the television's tabs lists.
     val tabBody: LazyListScope.() -> Unit = body@{
@@ -697,6 +1102,7 @@ fun DownloadsScreen(
                             null
                         },
                         onBulk = {
+                            play(Haptic.Tap)
                             if (active.any { it.busy }) {
                                 OfflineDownloads.pauseAll(context)
                             } else {
@@ -706,6 +1112,7 @@ fun DownloadsScreen(
                     )
                 }
                 items(active, key = { "active_${it.fileId}" }) { progress ->
+                    focusTarget("active_${progress.fileId}") {
                     ActiveDownloadCard(
                         progress = progress,
                         // Where it stands among the videos still to be fetched, so a
@@ -715,20 +1122,28 @@ fun DownloadsScreen(
                         // per row: the progress ticker rebuilds this list once a second
                         // for as long as anything is downloading.
                         place = queuePlaces[progress.fileId] ?: -1,
-                        onPause = { OfflineDownloads.pause(context, progress.fileId) },
-                        onResume = { OfflineDownloads.resume(context, progress.fileId) },
-                        onCancel = { scope.launch { dropUnfinished(progress.fileId) } },
+                        onPause = { play(Haptic.Tap); OfflineDownloads.pause(context, progress.fileId) },
+                        onResume = { play(Haptic.Tap); OfflineDownloads.resume(context, progress.fileId) },
+                        // The row goes with the remote on it: on to the next one, as after a delete.
+                        onCancel = { cancelRow(progress) },
                         onFreeUp = { freeingUp = true },
                     )
+                    }
                 }
             } else {
                 item {
                     // Given a height of its own: BigEmpty fills what it is given, and
                     // inside a LazyColumn that is nothing, so it would collapse to a line.
-                    Box(emptyStateHeight(0.7f)) {
+                    EmptyState(0.7f, viewport) {
                         BigEmpty(
                             L.downloadsEmptyDownloading,
                             icon = TmIcons.Download,
+                            actionLabel = onBrowse?.let { L.browseGoToChats },
+                            onAction = onBrowse,
+                            secondLabel = onDownloadSeason?.let { L.downloadsEmptySeason },
+                            onSecondAction = onDownloadSeason,
+                            // The tab holds the remote; a button below it taking the focus scrolled the page.
+                            takeFocus = false,
                         )
                     }
                 }
@@ -736,65 +1151,10 @@ fun DownloadsScreen(
             return@body
         }
 
-        if (tab == CACHED) {
-            item {
-                Text(
-                    L.downloadsCachedTabNote,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(start = TEXT_EDGE, end = TEXT_EDGE, top = 16.dp, bottom = 4.dp),
-                )
-            }
-            items(cachedRows, key = { it.key }) { row ->
-                DownloadCard(
-                    row = row,
-                    picking = false,
-                    checked = false,
-                    onPlay = { onPlay(row.record) },
-                    onShare = { saveToDownloads(row) },
-                    onDelete = { confirmingDelete = row },
-                    onToggle = {},
-                    onHold = null,
-                )
-            }
-            // The videos on the disk no record names: counted in the storage figures, so they are
-            // listed too, each with a way to remove it (user, 2026-10-18).
-            if (split.strays.isNotEmpty()) {
-                item(key = "unmatched-note") {
-                    Text(
-                        L.downloadsUnmatchedNote,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(start = TEXT_EDGE, end = TEXT_EDGE, top = 20.dp, bottom = 4.dp),
-                    )
-                }
-                items(split.strays, key = { "stray_" + it.path }) { stray -> strayCard(stray) }
-            }
-            if (counted && cachedRows.isEmpty() && split.strays.isEmpty()) {
-                item {
-                    Box(emptyStateHeight(0.6f)) {
-                        BigEmpty(
-                            L.downloadsEmptyCached,
-                            icon = TmIcons.Download,
-                        )
-                    }
-                }
-            }
-            return@body
-        }
-
-        item { storageCard() }
-        item {
-            RemoveAfterWatchingRow(removeAfterWatching) { on ->
-                // Turning it on is asked first: from then on files go without a press.
-                // Turning it off deletes nothing, so it just happens.
-                if (on) {
-                    confirmingRemoveAfterWatching = true
-                } else {
-                    scope.launch { settings.setRemoveAfterWatching(false) }
-                }
-            }
-        }
+        // Free up space first, then the list: the remote steps down from the tabs onto the button.
+        item(key = "storage") { storageCard() }
+        if (everything.size > 1) item(key = "sort") { sortChips() }
+        if (cachedRows.isNotEmpty() && autoSavedState.shown) item(key = "auto-note") { autoSavedNote() }
         // Grouped by show as the phone's page is, so the two read as one list. The headings take
         // no focus: the remote steps from card to card and each heading scrolls in with its first.
         shelf.forEach { entry ->
@@ -816,21 +1176,31 @@ fun DownloadsScreen(
         }
         if (counted && shown.isEmpty()) {
             item {
-                Box(emptyStateHeight(0.6f)) {
+                EmptyState(0.6f, viewport) {
                     BigEmpty(
                         L.downloadsEmptyDownloaded(folder = LegacyDownloads.FOLDER),
                         icon = TmIcons.Download,
                         actionLabel = onBrowse?.let { L.browseGoToChats },
                         onAction = onBrowse,
+                        secondLabel = onDownloadSeason?.let { L.downloadsEmptySeason },
+                        onSecondAction = onDownloadSeason,
+                        // Under the storage card on a television: one row, so card, sentence and buttons fit whole; and
+                        // the tab keeps the remote (a button taking it scrolled the card under the header, 2026-11-25).
+                        compact = true,
+                        takeFocus = false,
+                        linkLabel = openDownloadsFolder?.let { L.downloadsOpenFolder },
+                        onLink = openDownloadsFolder,
                     )
                 }
             }
+            // The sponsor flow's quiet line under the empty page (place 7), a phone's and a tablet's only.
+            item(key = "sponsor-quiet") { com.tmplayer.ui.sponsor.SponsorQuietRow(Modifier.padding(horizontal = 16.dp)) }
         }
     }
     val pageBody: LazyListScope.() -> Unit = {
-        var at = 0
         item(key = "storage") { storageCard() }
-        at++
+        // Kept for you (WP-84): one line a show with smart downloads on, saying what it keeps or why not.
+        if (keptShown.isNotEmpty() || keptRunning) item(key = "kept-for-you") { KeptForYou(keptShown, keptRunning) }
         // Only while something is on its way: a Downloading heading over nothing is a section to
         // read past on every visit.
         if (active.isNotEmpty()) {
@@ -843,6 +1213,7 @@ fun DownloadsScreen(
                         null
                     },
                     onBulk = {
+                        play(Haptic.Tap)
                         if (active.any { it.busy }) OfflineDownloads.pauseAll(context) else OfflineDownloads.resumeAll(context)
                     },
                 )
@@ -851,32 +1222,28 @@ fun DownloadsScreen(
                 ActiveDownloadCard(
                     progress = progress,
                     place = queuePlaces[progress.fileId] ?: -1,
-                    onPause = { OfflineDownloads.pause(context, progress.fileId) },
-                    onResume = { OfflineDownloads.resume(context, progress.fileId) },
-                    onCancel = { scope.launch { dropUnfinished(progress.fileId) } },
+                    onPause = { play(Haptic.Tap); OfflineDownloads.pause(context, progress.fileId) },
+                    onResume = { play(Haptic.Tap); OfflineDownloads.resume(context, progress.fileId) },
+                    // The row goes with the remote on it: on to the next one, as after a delete.
+                    onCancel = { cancelRow(progress) },
                     onFreeUp = { freeingUp = true },
                 )
             }
-            at += 1 + active.size
         }
         item(key = "h-done") {
-            SectionHeading(if (rows.isEmpty()) L.downloadsDownloaded else L.downloadsTabDownloadedCount(count = rows.size))
+            SectionHeading(
+                if (everything.isEmpty()) L.downloadsOnThisPhone else L.downloadsOnThisPhoneCount(count = everything.size),
+                action = openDownloadsFolder?.let { L.downloadsOpenFolder to it },
+            )
         }
-        item(key = "remove-after") {
-            RemoveAfterWatchingRow(removeAfterWatching) { on ->
-                if (on) {
-                    confirmingRemoveAfterWatching = true
-                } else {
-                    scope.launch { settings.setRemoveAfterWatching(false) }
-                }
-            }
+        if (everything.size > 1) {
+            item(key = "sort") { sortChips() }
         }
-        at += 2
+        if (cachedRows.isNotEmpty() && autoSavedState.shown) item(key = "auto-note") { autoSavedNote() }
         shelf.forEach { entry ->
             when (entry) {
                 is com.tmplayer.data.DownloadShelf.Entry.Single -> {
                     item(key = entry.key) { keptCard(entry.row) }
-                    at++
                 }
                 is com.tmplayer.data.DownloadShelf.Entry.Show -> {
                     item(key = entry.key) {
@@ -889,79 +1256,33 @@ fun DownloadsScreen(
                         )
                     }
                     items(entry.episodes, key = { it.key }) { keptCard(it) }
-                    at += 1 + entry.episodes.size
                 }
             }
         }
-        if (counted && rows.isEmpty()) {
+        if (counted && everything.isEmpty()) {
             item(key = "e-done") {
-                Box(emptyStateHeight(0.4f)) {
+                EmptyState(0.4f, viewport) {
                     BigEmpty(
                         L.downloadsEmptyDownloaded(folder = LegacyDownloads.FOLDER),
                         icon = TmIcons.Download,
                         actionLabel = onBrowse?.let { L.browseGoToChats },
                         onAction = onBrowse,
+                        secondLabel = onDownloadSeason?.let { L.downloadsEmptySeason },
+                        onSecondAction = onDownloadSeason,
+                        linkLabel = openDownloadsFolder?.let { L.downloadsOpenFolder },
+                        onLink = openDownloadsFolder,
                     )
                 }
             }
-            at++
-        }
-        cachedHeadingAt[0] = at
-        item(key = "h-cached") {
-            val held = cachedRows.size + split.strays.size
-            CollapsibleHeading(
-                title = if (held == 0) L.downloadsCached else L.downloadsTabCachedCount(count = held),
-                detail = (cachedRows.sumOf { it.bytes } + split.strayBytes).takeIf { it > 0 }?.let { Translator.messages.formatter.bytes(it) },
-                open = cachedOpen,
-                onToggle = { cachedOpen = !cachedOpen },
-            )
-        }
-        if (cachedOpen) {
-            item(key = "n-cached") {
-                Text(
-                    if (counted && cachedRows.isEmpty() && split.strays.isEmpty()) L.downloadsEmptyCached else L.downloadsCachedTabNote,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(start = TEXT_EDGE, end = TEXT_EDGE, bottom = 4.dp),
-                )
-            }
-            items(cachedRows, key = { it.key }) { row ->
-                DownloadCard(
-                    row = row,
-                    picking = false,
-                    checked = false,
-                    onPlay = { onPlay(row.record) },
-                    onShare = { saveToDownloads(row) },
-                    onDelete = { confirmingDelete = row },
-                    onToggle = {},
-                    onHold = null,
-                )
-            }
-            if (split.strays.isNotEmpty()) {
-                item(key = "unmatched-note") {
-                    Text(
-                        L.downloadsUnmatchedNote,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(start = TEXT_EDGE, end = TEXT_EDGE, top = 16.dp, bottom = 4.dp),
-                    )
-                }
-                items(split.strays, key = { "stray_" + it.path }) { stray -> strayCard(stray) }
-            }
+            // The sponsor flow's quiet line under the empty page (place 7), a phone's and a tablet's only.
+            item(key = "sponsor-quiet") { com.tmplayer.ui.sponsor.SponsorQuietRow(Modifier.padding(horizontal = 16.dp)) }
         }
     }
     val body = if (onePage) pageBody else tabBody
-    // Opened from Settings' Recently played row: that section, unfolded, in view.
-    LaunchedEffect(counted) {
-        if (!counted || !openOnCached || !onePage) return@LaunchedEffect
-        withFrameNanos { }
-        if (cachedHeadingAt[0] > 0) runCatching { listState.scrollToItem(cachedHeadingAt[0]) }
-    }
     val tabLabel = { which: Int ->
         when (which) {
             ONGOING -> if (active.isEmpty()) L.downloadsTabDownloading else L.downloadsTabDownloadingCount(count = active.size)
-            COMPLETED -> if (rows.isEmpty()) L.downloadsTabDownloaded else L.downloadsTabDownloadedCount(count = rows.size)
-            else -> if (cachedRows.isEmpty()) L.downloadsTabCached else L.downloadsTabCachedCount(count = cachedRows.size)
+            else -> if (everything.isEmpty()) L.downloadsOnThisDevice else L.downloadsOnThisDeviceCount(count = everything.size)
         }
     }
 
@@ -973,16 +1294,20 @@ fun DownloadsScreen(
             onTab = { tab = it },
             picking = picking,
             chosenCount = chosen.size,
-            canSelect = rows.isNotEmpty(),
+            canSelect = everything.isNotEmpty(),
             allChosen = chosen.size >= shown.size,
             onBack = onBack,
             onSelect = { picking = true },
-            onDeleteAll = { confirmingClearAll = true },
             onLeavePicking = { leavePicking() },
             onSelectAll = { picked = shown.map { it.key }.toSet() },
             onShareChosen = { share(chosen) },
+            onSaveChosen = { saveToFolder(chosen) },
+            onSaveChosenToGallery = if (canSaveToGallery) ({ saveToGallery(chosen) }) else null,
+            chosenSize = chosenSize,
+            chosenWarning = chosenWarning,
             onDeleteChosen = { confirmingDeleteMany = true },
             listState = listState,
+            pageTiles = pageTiles,
             body = body,
         )
     } else if (!isTouch()) {
@@ -992,16 +1317,19 @@ fun DownloadsScreen(
             onTab = { tab = it },
             picking = picking,
             chosenCount = chosen.size,
-            canSelect = rows.isNotEmpty() && tab == COMPLETED,
+            canSelect = everything.isNotEmpty() && tab == COMPLETED,
             allChosen = chosen.size >= shown.size,
             onBack = onBack,
             onSelect = { picking = true },
-            onDeleteAll = { confirmingClearAll = true },
             onLeavePicking = { leavePicking() },
             onSelectAll = { picked = shown.map { it.key }.toSet() },
             onShareChosen = { share(chosen) },
+            onSaveChosen = { saveToFolder(chosen) },
+            chosenSize = chosenSize,
+            chosenWarning = chosenWarning,
             onDeleteChosen = { confirmingDeleteMany = true },
             listState = listState,
+            pageTiles = pageTiles,
             refocus = deleted,
             body = body,
         )
@@ -1020,7 +1348,7 @@ fun DownloadsScreen(
                     title = {
                         Text(
                             if (picking) {
-                                if (chosen.isEmpty()) L.downloadsSelectVideos else L.downloadsSelected(count = chosen.size)
+                                if (chosen.isEmpty()) L.downloadsSelectVideos else listOfNotNull(L.downloadsSelected(count = chosen.size), chosenSize).joinToString(DOT)
                             } else {
                                 L.downloadsTitle
                             },
@@ -1030,15 +1358,20 @@ fun DownloadsScreen(
                         // While picking, the arrow leaves the selection rather than the screen: that
                         // is what Back does here, and the two must not disagree.
                         val backFocus = remember { MutableInteractionSource() }
-                        IconButton(
-                            onClick = { if (picking) leavePicking() else onBack() },
-                            interactionSource = backFocus,
-                            modifier = Modifier.tvFocusRing(backFocus, CircleShape),
+                        com.tmplayer.ui.components.IconTip(
+                            if (picking) L.downloadsLeaveSelection else L.commonBack,
+                            side = com.tmplayer.ui.components.TipSide.Below,
                         ) {
-                            Icon(
-                                if (picking) TmIcons.Close else TmIcons.ArrowBack,
-                                contentDescription = if (picking) L.downloadsLeaveSelection else L.commonBack,
-                            )
+                            PressIconButton(
+                                onClick = { if (picking) leavePicking() else onBack() },
+                                interactionSource = backFocus,
+                                modifier = Modifier.tvFocusRing(backFocus, CircleShape),
+                            ) {
+                                Icon(
+                                    if (picking) TmIcons.Close else TmIcons.ArrowBack,
+                                    contentDescription = if (picking) L.downloadsLeaveSelection else L.commonBack,
+                                )
+                            }
                         }
                     },
                     actions = {
@@ -1049,13 +1382,10 @@ fun DownloadsScreen(
                             }
                             return@TopAppBar
                         }
-                        if (rows.isNotEmpty()) {
+                        // Select, for Share, Save to folder and Delete on several at once. Delete all
+                        // went: Select all and Delete, or Free up space's review, say the same.
+                        if (everything.isNotEmpty()) {
                             TextAction(L.downloadsSelect) { picking = true }
-                        }
-                        // Offered on the rows and nothing else: a screen headed "Downloads" must not
-                        // carry a button that empties the cache and the previews too.
-                        if (rows.isNotEmpty()) {
-                            TextAction(L.downloadsDeleteAll) { confirmingClearAll = true }
                         }
                     },
                 )
@@ -1065,34 +1395,32 @@ fun DownloadsScreen(
                 // bar that has to be read before it can be ignored.
                 if (!picking || chosen.isEmpty()) return@Scaffold
                 Surface(color = MaterialTheme.colorScheme.surfaceContainer, tonalElevation = 3.dp) {
-                    Row(
-                        Modifier
+                    PickingActions(
+                        onShare = { share(chosen) },
+                        onSaveToFolder = if (canSaveToFolder) ({ saveToFolder(chosen) }) else null,
+                        onSaveToGallery = if (canSaveToGallery) ({ saveToGallery(chosen) }) else null,
+                        onDelete = { confirmingDeleteMany = true },
+                        modifier = Modifier
                             .fillMaxWidth()
                             .navigationBarsPadding()
                             .padding(horizontal = 16.dp, vertical = 12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        PrimaryAction(L.commonShare, TmIcons.Share) { share(chosen) }
-                        SecondaryAction(
-                            label = L.commonDelete,
-                            icon = TmIcons.Delete,
-                            onClick = { confirmingDeleteMany = true },
-                            danger = true,
-                        )
-                    }
+                    )
                 }
             },
         ) { padding ->
             // A tablet: the phone's one page, under Material's bar.
             Column(Modifier.fillMaxSize().padding(padding)) {
-                Box(Modifier.fillMaxSize()) {
+                BoxWithConstraints(Modifier.fillMaxSize()) {
+                    // The cards stand in a centred column on a tablet or an open foldable (U17).
+                    val gutter = com.tmplayer.ui.components.largePaneGutter(maxWidth)
                     LazyColumn(
                         state = listState,
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(bottom = 24.dp),
+                        modifier = Modifier.fillMaxSize().dropStaleArrowRepeats().pageKeys(listState, pageTiles),
+                        contentPadding = PaddingValues(start = gutter, end = gutter, bottom = 24.dp + LocalBottomChrome.current),
                         content = body,
                     )
                     ScrollToTop(listState)
+                    FastScroller(listState)
                 }
             }
         }
@@ -1100,20 +1428,61 @@ fun DownloadsScreen(
 
     // The app's one confirmation (TvConfirm): Material's dialog on a phone, the remote's panel
     // with Cancel focused on a television, where a stock dialog drew in a look of its own.
+    // Save to folder's dialogs, drawn from FolderExport's state so they come back after a rotation.
+    folder.offer?.let { offer ->
+        FolderCopyConfirmDialog(
+            plan = offer.plan,
+            remove = removeAfterSaving,
+            onRemove = { removeAfterSaving = it },
+            onSave = { items ->
+                if (!FolderExport.start(context, offer, items, removeAfterSaving)) toast(L.downloadsSaveToFolderBusy)
+                removeAfterSaving = false
+            },
+            onCancel = {
+                FolderExport.dismissOffer(context)
+                removeAfterSaving = false
+            },
+        )
+    }
+    if (folder.preparing) com.tmplayer.ui.components.FolderCopyPreparingDialog(gallery = folder.gallery)
+    folder.progress?.let { progress -> FolderCopyProgressDialog(progress, onCancel = { FolderExport.cancel() }, gallery = folder.gallery) }
+    folder.outcome?.takeIf { !it.clean }?.let { outcome -> FolderCopyResultDialog(outcome, onClose = { FolderExport.consume() }) }
+    if (explainingNoFolder) {
+        TvConfirm(
+            title = L.downloadsSaveToFolder,
+            message = L.downloadsSaveToFolderTvUnavailable,
+            confirmLabel = L.commonClose,
+            onConfirm = {
+                explainingNoFolder = false
+                // The remote goes back to the tab rather than nowhere, as after a delete.
+                deleted++
+            },
+            onDismiss = {
+                explainingNoFolder = false
+                deleted++
+            },
+            destructive = false,
+        )
+    }
+
     confirmingDelete?.let { row ->
+        // Named as its card names it.
+        val name = com.tmplayer.ui.browse.rememberVideoName(remember(row.record) { row.record.toMediaItem() })
         TvConfirm(
             title = if (row.cached) L.downloadsDeleteCachedTitle else L.downloadsDeleteOneTitle,
             message = if (row.cached) {
-                L.downloadsDeleteCachedBody(title = row.title, size = Translator.messages.formatter.bytes(row.bytes))
+                L.downloadsDeleteCachedBody(title = name, size = Translator.messages.formatter.bytes(row.bytes))
             } else {
-                L.downloadsDeleteOneBody(title = row.title, size = Translator.messages.formatter.bytes(row.bytes))
+                L.downloadsDeleteOneBody(title = name, size = Translator.messages.formatter.bytes(row.bytes))
             },
             confirmLabel = L.commonDelete,
             cancelLabel = L.downloadsKeepIt,
             onConfirm = {
-                delete(row)
+                // The remote goes on to the next row once this one has left the list (the one
+                // above after the last, the tab after the only one), not back to the tab.
+                val before = keptOrder
+                delete(row) { landAfterRemoving(before, row.key, keptNow()) }
                 confirmingDelete = null
-                deleted++
             },
             onDismiss = { confirmingDelete = null },
         )
@@ -1122,10 +1491,11 @@ fun DownloadsScreen(
     if (confirmingDeleteMany) {
         // One chosen reads as one: its name, "it" and "Keep it", not "them".
         val only = chosen.singleOrNull()
+        val onlyName = only?.let { com.tmplayer.ui.browse.rememberVideoName(remember(it.record) { it.record.toMediaItem() }) }
         TvConfirm(
             title = L.downloadsDeleteManyTitle(count = chosen.size),
             message = if (only != null) {
-                L.downloadsDeleteOneBody(title = only.title, size = Translator.messages.formatter.bytes(only.bytes))
+                L.downloadsDeleteOneBody(title = onlyName ?: only.title, size = Translator.messages.formatter.bytes(only.bytes))
             } else {
                 L.downloadsDeleteManyBody(size = Translator.messages.formatter.bytes(chosen.sumOf { it.bytes }))
             },
@@ -1140,124 +1510,32 @@ fun DownloadsScreen(
         )
     }
 
-    // Free up space, on the page rather than in Settings: what can go, how much each frees, and a
-    // way into the selection for the downloads themselves. Every line still asks before it clears.
+    // Free up space's review: every group with what it holds, caches ticked, downloads not, one
+    // Free up press, and a question first only when a download is ticked. Low storage mode leads
+    // it on a device short of room while it is off, as the one answer that deletes nothing.
     if (freeingUp) {
-        val lines = com.tmplayer.data.FreeUpSpace.lines(
-            lowStorageOn = lowStorageOn,
-            short = com.tmplayer.data.FreeUpSpace.isShort(disk.freeBytes, disk.totalBytes, askedForRoom = openFreeUp),
-            recentBytes = split.cachedBytes,
-            recentCount = split.cachedCount,
-            unfinishedBytes = unfinished.sumOf { it.downloadedBytes },
-            unfinishedCount = unfinished.size,
-            picturesBytes = split.pictureBytes,
-            downloadCount = rows.size,
-        )
-        com.tmplayer.ui.components.ChoiceSheet(
-            title = L.downloadsFreeUpSpace,
-            note = L.downloadsFreeUpSpaceNote,
-            onDismiss = { freeingUp = false },
-            onClose = { freeingUp = false },
-            ignoreRelease = !isTouch(),
-        ) {
-            val first = remember { FocusRequester() }
-            ChoiceList {
-                FreeUpLines(lines, first) { kind ->
-                    freeingUp = false
-                    when (kind) {
-                        com.tmplayer.data.FreeUpSpace.Kind.LowStorage -> turnOnLowStorage()
-                        com.tmplayer.data.FreeUpSpace.Kind.Recent -> confirmingClearCached = true
-                        com.tmplayer.data.FreeUpSpace.Kind.Unfinished -> confirmingDeleteUnfinished = true
-                        com.tmplayer.data.FreeUpSpace.Kind.Pictures -> confirmingClearPictures = true
-                        com.tmplayer.data.FreeUpSpace.Kind.ChooseDownloads -> {
-                            // The television's selection lives on its Downloaded tab.
-                            tab = COMPLETED
-                            picking = true
-                        }
-                    }
-                }
-            }
-            com.tmplayer.ui.components.FocusOnOpen(first)
-        }
-    }
-
-    if (confirmingDeleteUnfinished) {
-        val freed = unfinished.sumOf { it.downloadedBytes }
-        TvConfirm(
-            title = L.downloadsFreeUnfinishedTitle(count = unfinished.size),
-            message = L.downloadsFreeUnfinishedMessage(count = unfinished.size, size = Translator.messages.formatter.bytes(freed)),
-            detail = L.mainNoRoomDetail,
-            confirmLabel = L.commonDelete,
-            onConfirm = {
-                confirmingDeleteUnfinished = false
-                deleteUnfinished()
-            },
-            onDismiss = { confirmingDeleteUnfinished = false },
-        )
-    }
-
-    if (confirmingClearCached) {
-        TvConfirm(
-            title = L.settingsClearCacheTitle,
-            message = L.settingsClearCacheMessage(count = split.cachedCount, size = Translator.messages.formatter.bytes(split.cachedBytes)),
-            detail = L.settingsDownloadsUntouched,
-            confirmLabel = L.commonClear,
-            onConfirm = {
-                confirmingClearCached = false
-                clearCached()
-            },
-            onDismiss = { confirmingClearCached = false },
-        )
-    }
-
-    if (confirmingClearPictures) {
-        TvConfirm(
-            title = L.downloadsFreePicturesTitle,
-            message = L.downloadsFreePicturesMessage(size = Translator.messages.formatter.bytes(split.pictureBytes)),
-            detail = L.settingsClearPicturesUntouched,
-            confirmLabel = L.settingsClearPicturesConfirm,
-            onConfirm = {
-                confirmingClearPictures = false
-                clearPictures()
-            },
-            onDismiss = { confirmingClearPictures = false },
-        )
-    }
-
-    if (confirmingRemoveAfterWatching) {
-        TvConfirm(
-            title = L.confirmRemoveAfterWatchingTitle,
-            message = L.confirmRemoveAfterWatchingMessage,
-            detail = L.confirmRemoveAfterWatchingDetail,
-            confirmLabel = L.confirmTurnOn,
-            onConfirm = {
-                confirmingRemoveAfterWatching = false
-                scope.launch { settings.setRemoveAfterWatching(true) }
-            },
-            onDismiss = { confirmingRemoveAfterWatching = false },
-        )
-    }
-
-    if (confirmingClearAll) {
-        // The rows, and only the rows: the figure quoted here has to be what this button will
-        // actually delete. Cache and previews are counted and cleared in Settings.
-        val freed = rows.sumOf { it.bytes }
-        TvConfirm(
-            title = L.downloadsDeleteAllTitle,
-            message = L.downloadsDeleteAllBody(count = rows.size, size = Translator.messages.formatter.bytes(freed)),
-            confirmLabel = L.downloadsDeleteAll,
-            cancelLabel = L.downloadsKeepThem,
-            onConfirm = {
-                confirmingClearAll = false
-                scope.launch {
-                    // The downloads, one at a time, and nothing else. Each is only forgotten
-                    // once its bytes have actually gone.
-                    val stuck = rows.filterNot { removeOne(it) }
-                    stuck.firstOrNull()?.let { toast(L.downloadsDeleteFailed(file = it.title)) }
-                    refresh(history)
+        val short = com.tmplayer.data.FreeUpSpace.isShort(disk.freeBytes, disk.totalBytes, askedForRoom = askedForRoom)
+        FreeUpReviewDialog(
+            sections = reviewSections,
+            onFree = { picks -> freeUp(picks) },
+            onDismiss = {
+                freeingUp = false
+                if (closeReturns) {
+                    closeReturns = false
+                    onFreeUpClosed?.invoke()
                 }
             },
-            onDismiss = { confirmingClearAll = false },
+            lowStorage = if (short && (!lowStorageOn || lowStorageTurned)) {
+                com.tmplayer.ui.components.LowStorageOffer(
+                    windowBytes = com.tmplayer.player.LowStorageWindow.WINDOW_BYTES,
+                    on = lowStorageTurned,
+                ) {
+                    lowStorageTurned = true
+                    scope.launch { val _ = runCatching { settings.setLowStorageMode(true) } }
+                }
+            } else {
+                null
+            },
         )
     }
 }
@@ -1288,67 +1566,9 @@ private fun Modifier.tvFocusRing(
     if (isTouch()) return this
     val focused by interactions.collectIsFocusedAsState()
     return this
-        .focusRing(focused, shape)
-        .then(
-            if (focused && LocalDarkTheme.current) {
-                Modifier.border(Focus.Ring, Tone.accent, shape)
-            } else {
-                Modifier
-            },
-        )
-}
-
-/**
- * "Remove after watching": one row, the whole of it the switch, so a remote lands on one thing and
- * OK flips it. The deleting itself happens in [com.tmplayer.data.RemoveAfterWatching], which runs
- * for the life of the process.
- */
-@Composable
-private fun RemoveAfterWatchingRow(checked: Boolean, onChange: (Boolean) -> Unit) {
-    val s = LocalStrings.current
-    if (!isTouch()) {
-        // Settings' own switch row on a television, so the one setting on this screen fills
-        // with the focus colour like every other setting does, rather than wearing a ring.
-        com.tmplayer.ui.settings.ToggleRow(
-            title = s.downloadsRemoveAfterWatching,
-            subtitle = s.downloadsRemoveAfterWatchingBody,
-            icon = TmIcons.Delete,
-            checked = checked,
-            onToggle = { onChange(!checked) },
-            modifier = Modifier.padding(horizontal = 16.dp),
-        )
-        return
-    }
-    val interactions = remember { MutableInteractionSource() }
-    val shape = RoundedCornerShape(Corner.Medium)
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .padding(horizontal = CARD_EDGE)
-            .clip(shape)
-            .tvFocusRing(interactions, shape)
-            .toggleable(
-                value = checked,
-                interactionSource = interactions,
-                indication = LocalIndication.current,
-                role = Role.Switch,
-                onValueChange = onChange,
-            )
-            .padding(horizontal = CARD_PAD, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text(s.downloadsRemoveAfterWatching, style = MaterialTheme.typography.titleMedium)
-            Text(
-                s.downloadsRemoveAfterWatchingBody,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        // Drawn, not pressed: the row is the control, so the switch takes no focus of its own.
-        Switch(checked = checked, onCheckedChange = null)
-    }
+        // The accent in both themes (the dark theme's ring colour is the ink on a fill, which this
+        // row does not have).
+        .focusRing(focused, shape, Tone.accent)
 }
 
 /**
@@ -1384,6 +1604,7 @@ private fun queueHeading(active: List<OfflineDownloads.Progress>): String {
             L.downloadsHeadingRunningWaiting(count = waiting)
         active.any { it.stage == OfflineDownloads.Stage.Running } -> L.downloadsHeadingRunning
         active.all { it.stage == OfflineDownloads.Stage.NoWifi } -> L.downloadsWaitingWifi
+        active.all { it.stage == OfflineDownloads.Stage.Yielding } -> L.downloadsWaitingPlayback
         active.all { it.stage == OfflineDownloads.Stage.Offline } -> L.downloadsWaitingConnection
         active.all { it.stage == OfflineDownloads.Stage.Paused } -> L.downloadsPaused
         else -> L.downloadsHeadingQueued
@@ -1413,137 +1634,106 @@ private fun QueueHeading(title: String, bulk: String?, onBulk: () -> Unit) {
 }
 
 /**
- * What this device holds, as the storage ring with its legend, and Free up space under it.
+ * What this device holds and the one way to give some of it back: the shared [StorageOverview]
+ * (the small ring, what TMPlayer uses, what is free, Free up space) on the page's own card.
  *
  * The whole device rather than the downloads alone: a friend saw 2.5 GB used with nothing on the
- * Cached tab, and a panel that names only part of the space is how that happens. Every part of
- * TMPlayer's own share is named and measured, and each that can be freed is a press away
- * ([actions]). A phone has the ring over its legend; a television and a wide screen put them side
- * by side, so the card does not push the list off a 540 dp screen.
+ * Cached tab, and a panel that names only part of the space is how that happens. Every part of it
+ * is named and measured in the review the button opens, which is also the one place any of it is
+ * cleared (user, 2026-10-22).
  */
 @Composable
 internal fun StorageSummary(
     figures: StorageChart.Figures,
     measured: Boolean,
-    actions: Map<StorageChart.Part, () -> Unit>,
+    nothingToFree: Boolean,
     onFreeUp: () -> Unit,
-    selected: StorageChart.Part? = null,
+    busy: Boolean = false,
+    result: String? = null,
 ) {
-    val s = LocalStrings.current
     val tv = !isTouch()
     Card(
-        Modifier.fillMaxWidth().padding(CARD_EDGE),
+        Modifier.fillMaxWidth().padding(CARD_EDGE).testTag(STORAGE_CARD_TAG),
         shape = if (tv) RoundedCornerShape(Corner.Large) else MaterialTheme.shapes.large,
         colors = CardDefaults.cardColors(containerColor = Tone.surface),
     ) {
-        BoxWithConstraints(Modifier.padding(CARD_PAD)) {
-            val wide = tv || maxWidth >= 560.dp
-            Column {
-                StorageDonutPanel(
-                    figures = figures,
-                    wide = wide,
-                    measured = measured,
-                    actions = actions,
-                    ringSize = when {
-                        tv -> 184.dp
-                        wide -> 168.dp
-                        else -> 196.dp
-                    },
-                    large = tv,
-                    selected = selected,
-                )
-                CardActions {
-                    SecondaryAction(s.downloadsFreeUpSpace, TmIcons.Delete, onFreeUp)
-                }
-            }
-        }
-    }
-}
-
-/**
- * The lines of Free up space, each saying what it removes and what that frees ([FreeUpSpace]
- * picks them). Focus lands on the first that can be pressed.
- */
-@Composable
-internal fun FreeUpLines(lines: List<FreeUpSpace.Line>, first: FocusRequester, onPick: (FreeUpSpace.Kind) -> Unit) {
-    val s = LocalStrings.current
-    val f = s.formatter
-    val focusAt = lines.indexOfFirst { it.enabled }
-    lines.forEachIndexed { index, line ->
-        val title: String
-        val detail: String
-        val icon: ImageVector
-        when (line.kind) {
-            FreeUpSpace.Kind.LowStorage -> {
-                title = s.downloadsFreeLowStorage(mode = s.settingsLowStorage)
-                detail = s.downloadsFreeLowStorageDetail(size = f.bytes(com.tmplayer.player.LowStorageWindow.WINDOW_BYTES))
-                icon = TmIcons.Archive
-            }
-            FreeUpSpace.Kind.Recent -> {
-                title = s.downloadsFreeRecent
-                detail = if (line.enabled) s.downloadsFreeRecentDetail(size = f.bytes(line.bytes)) else s.downloadsNothingToFree
-                icon = TmIcons.Clock
-            }
-            FreeUpSpace.Kind.Unfinished -> {
-                title = s.downloadsFreeUnfinished
-                detail = s.downloadsFreeUnfinishedDetail(count = line.count, size = f.bytes(line.bytes))
-                icon = TmIcons.Download
-            }
-            FreeUpSpace.Kind.Pictures -> {
-                title = s.downloadsFreePictures
-                detail = if (line.enabled) s.downloadsFreePicturesDetail(size = f.bytes(line.bytes)) else s.downloadsNothingToFree
-                icon = TmIcons.Image
-            }
-            FreeUpSpace.Kind.ChooseDownloads -> {
-                title = s.downloadsChooseToDelete
-                detail = if (line.enabled) s.downloadsChooseToDeleteDetail else s.downloadsNothingToFree
-                icon = TmIcons.Checklist
-            }
-        }
-        com.tmplayer.ui.components.ChoiceLine(
-            title,
-            detail = detail,
-            icon = icon,
-            enabled = line.enabled,
-            modifier = if (index == focusAt) Modifier.focusRequester(first) else Modifier,
-        ) { onPick(line.kind) }
-    }
-}
-
-/**
- * A video file on the disk that no record names any more, on its own card like every other row
- * here, with the one thing to do about it.
- */
-@Composable
-private fun StrayCard(stray: com.tmplayer.data.WatchCacheRules.Stray, onDelete: () -> Unit) {
-    val s = LocalStrings.current
-    RowCard {
-        Text(stray.title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        Spacer(Modifier.height(4.dp))
-        Text(
-            listOf(s.formatter.bytes(stray.bytes), stray.fileName).joinToString(DOT),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+        StorageOverview(
+            figures = figures,
+            measured = measured,
+            nothingToFree = nothingToFree,
+            onFreeUp = onFreeUp,
+            busy = busy,
+            result = result,
+            modifier = Modifier.padding(CARD_PAD),
+            // On a television Free up space sits at the end of the ring's row: a card 64 dp shorter, so the card, the
+            // empty sentence and both buttons fit one screen (Mi TV, 2026-11-25).
+            buttonBeside = tv,
         )
-        CardActions {
-            SecondaryAction(s.commonDelete, TmIcons.Delete, onDelete, danger = true)
-        }
     }
+}
+
+/**
+ * The Downloads page's order as a row of chips, the look History's and Chats' chips have on each
+ * device: Newest, Name, and Largest, which is the one for making room.
+ */
+@Composable
+private fun DownloadsSortChips(
+    current: com.tmplayer.data.DownloadShelf.Sort,
+    onPlayRandom: (() -> Unit)?,
+    onPick: (com.tmplayer.data.DownloadShelf.Sort) -> Unit,
+) {
+    val s = LocalStrings.current
+    com.tmplayer.ui.browse.OrderChips(
+        com.tmplayer.data.DownloadShelf.Sort.entries.map { sort ->
+            com.tmplayer.ui.browse.OrderChip(
+                key = sort.name,
+                label = when (sort) {
+                    com.tmplayer.data.DownloadShelf.Sort.Newest -> s.downloadsSortNewest
+                    com.tmplayer.data.DownloadShelf.Sort.Name -> s.downloadsSortName
+                    com.tmplayer.data.DownloadShelf.Sort.Largest -> s.downloadsSortLargest
+                },
+                icon = when (sort) {
+                    com.tmplayer.data.DownloadShelf.Sort.Newest -> TmIcons.Clock
+                    com.tmplayer.data.DownloadShelf.Sort.Name -> TmIcons.TextSize
+                    com.tmplayer.data.DownloadShelf.Sort.Largest -> TmIcons.Download
+                },
+                selected = sort == current,
+                onClick = { onPick(sort) },
+            )
+        } + listOfNotNull(
+            // Not an order: a press plays one video, so it is never the chip in force.
+            onPlayRandom?.let { play -> com.tmplayer.ui.browse.OrderChip("random", s.gridPlayRandom, TmIcons.Shuffle, false, play) },
+        ),
+        description = s.downloadsSortLabel,
+        modifier = Modifier.padding(start = TEXT_EDGE, end = TEXT_EDGE, top = 8.dp, bottom = 4.dp),
+    )
 }
 
 /** A section's name on the one page: Downloaded, over the downloads. */
 @Composable
-private fun SectionHeading(title: String) {
-    Text(
-        title,
-        style = MaterialTheme.typography.titleSmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-        modifier = Modifier.padding(start = TEXT_EDGE, end = TEXT_EDGE, top = 16.dp, bottom = 4.dp),
-    )
+private fun SectionHeading(title: String, action: Pair<String, () -> Unit>? = null) {
+    val heading: @Composable (Modifier) -> Unit = { modifier ->
+        Text(
+            title,
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = modifier,
+        )
+    }
+    if (action == null) {
+        heading(Modifier.padding(start = TEXT_EDGE, end = TEXT_EDGE, top = 16.dp, bottom = 4.dp))
+        return
+    }
+    // The heading's own line, with Open folder at its end as a text link at least 48 dp tall.
+    Row(
+        Modifier.fillMaxWidth().padding(start = TEXT_EDGE, end = 8.dp, top = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        heading(Modifier.weight(1f))
+        androidx.compose.material3.TextButton(onClick = action.second, modifier = Modifier.heightIn(min = 48.dp)) { Text(action.first) }
+    }
 }
 
 /** A show's name over its downloaded episodes, with how many there are and what they take. */
@@ -1566,38 +1756,37 @@ private fun ShowHeading(title: String, detail: String) {
 }
 
 /**
- * Recently played's heading at the foot of the page, which opens and closes the section: those
- * videos are not downloads, so they stay out of the way until somebody asks for them.
+ * Smart downloads on this page (WP-84): the status line while a pass runs ([WorkStatusLine],
+ * quiet otherwise), then "Kept for {show}" for each show with the switch on, with why nothing more
+ * is kept (waiting for Wi-Fi, the room the next one needs and what is free) or that the next
+ * episodes are here or coming. Plain text, no focus stops: turning it off is on the show's page.
  */
 @Composable
-private fun CollapsibleHeading(title: String, detail: String?, open: Boolean, onToggle: () -> Unit) {
-    val s = LocalStrings.current
-    val interactions = remember { MutableInteractionSource() }
-    val shape = RoundedCornerShape(Corner.Medium)
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .padding(horizontal = CARD_EDGE, vertical = 8.dp)
-            .clip(shape)
-            .tvFocusRing(interactions, shape)
-            .clickable(interactionSource = interactions, indication = LocalIndication.current, role = Role.Button, onClick = onToggle)
-            .padding(horizontal = CARD_PAD, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
+internal fun KeptForYou(reports: List<com.tmplayer.data.KeepNextRunner.Report>, running: Boolean) {
+    Column(
+        Modifier.fillMaxWidth().padding(start = TEXT_EDGE, end = TEXT_EDGE, top = 8.dp, bottom = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.titleMedium)
-            if (detail != null) {
-                Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        com.tmplayer.ui.components.WorkStatusLine(
+            if (running) com.tmplayer.data.WorkStatus.Syncing(L.downloadsKeepNextChecking) else com.tmplayer.data.WorkStatus.Idle,
+        )
+        reports.forEach { report ->
+            Column(Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}) {
+                Text(
+                    L.downloadsKeptForYou(show = report.title),
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    com.tmplayer.data.KeepNextRunner.detail(report) { Translator.messages.formatter.bytes(it) },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
-        Icon(
-            if (open) TmIcons.ChevronUp else TmIcons.ChevronDown,
-            contentDescription = if (open) s.commonHide else s.commonShow,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
     }
 }
-
 
 /**
  * The shell every row on this screen is drawn in: a filled card with an edge and its own space.
@@ -1650,7 +1839,7 @@ private fun RowCard(
         border = when {
             accent != null -> BorderStroke(2.dp, accent)
             phone -> null
-            else -> BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            else -> BorderStroke(1.dp, Tone.outline)
         },
     ) {
         // [CARD_PAD] on every device, the storage card's and the switch row's own figure, so the
@@ -1686,7 +1875,7 @@ private fun androidx.compose.foundation.layout.RowScope.PrimaryAction(
         return
     }
     val interactions = remember { MutableInteractionSource() }
-    FilledTonalButton(
+    PressTonalButton(
         onClick = onClick,
         interactionSource = interactions,
         modifier = Modifier.weight(1f).tvFocusRing(interactions, CircleShape),
@@ -1694,6 +1883,27 @@ private fun androidx.compose.foundation.layout.RowScope.PrimaryAction(
         Icon(icon, contentDescription = null, modifier = Modifier.size(18.dp))
         Spacer(Modifier.width(8.dp))
         Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+/**
+ * The bar under a selection on a phone or tablet: Share, with its word, takes the width; Save to
+ * folder, Save to gallery and Delete are 48 dp icons named for a screen reader. Four labelled
+ * buttons shared 330 dp, so every word was cut to "Sa..." before any font scaling.
+ */
+@Composable
+internal fun PickingActions(
+    onShare: () -> Unit,
+    onSaveToFolder: (() -> Unit)?,
+    onSaveToGallery: (() -> Unit)?,
+    onDelete: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(modifier, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        PrimaryAction(L.commonShare, TmIcons.Share, onShare)
+        if (onSaveToFolder != null) IconOnlyAction(L.downloadsSaveToFolder, TmIcons.Folder, onSaveToFolder)
+        if (onSaveToGallery != null) IconOnlyAction(L.downloadsSaveToGallery, TmIcons.Image, onSaveToGallery)
+        IconOnlyAction(L.commonDelete, TmIcons.Delete, onDelete, danger = true)
     }
 }
 
@@ -1710,7 +1920,7 @@ private fun androidx.compose.foundation.layout.RowScope.SecondaryAction(
     }
     val colour = if (danger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
     val interactions = remember { MutableInteractionSource() }
-    OutlinedButton(
+    PressOutlinedButton(
         onClick = onClick,
         interactionSource = interactions,
         modifier = Modifier.weight(1f).tvFocusRing(interactions, CircleShape),
@@ -1742,7 +1952,7 @@ private fun IconOnlyAction(
     }
     val colour = if (danger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
     val interactions = remember { MutableInteractionSource() }
-    OutlinedButton(
+    PressOutlinedButton(
         onClick = onClick,
         interactionSource = interactions,
         modifier = Modifier.size(48.dp).tvFocusRing(interactions, CircleShape),
@@ -1754,24 +1964,47 @@ private fun IconOnlyAction(
 }
 
 /**
- * A finished video: what it is, what it costs, and the three things worth doing with it.
+ * A finished video: what it is, what it costs, and what is worth doing with it.
+ *
+ * On a phone or a tablet the card is the play button, as History's are, and Share, Save to folder
+ * and Delete sit behind the one More button at its end (user, 2026-10-22: the row of four buttons
+ * under every card was most of what made the page read as clutter). A hold starts a selection, for
+ * the same three on several at once. A television keeps its named buttons under the card: a
+ * remote has no hold and a menu behind a button is a step further from the sofa.
  *
  * While a selection is on, the whole card is one target that ticks and unticks, which is how a
- * phone's list of anything behaves and keeps three small buttons out of a tick target.
+ * phone's list of anything behaves and keeps small buttons out of a tick target.
  */
 @Composable
-private fun DownloadCard(
+internal fun DownloadCard(
     row: DownloadRow,
     picking: Boolean,
     checked: Boolean,
     onPlay: () -> Unit,
-    onShare: () -> Unit,
-    onDelete: () -> Unit,
+    /** Share; null where a file is not shared (the demo's samples). */
+    onShare: (() -> Unit)?,
+    /** Delete; null for a recently played video, which Free up space's review clears. */
+    onDelete: (() -> Unit)?,
     onToggle: () -> Unit,
     onHold: (() -> Unit)?,
+    /** Save to folder, for a finished download; null where there is no folder picker. */
+    onSaveToFolder: (() -> Unit)? = null,
+    /** Save to gallery, for a finished download; null where there is no gallery. */
+    onSaveToGallery: (() -> Unit)? = null,
+    /** A download whose file went: fetched from Telegram again (HX21); null where not offered. */
+    onDownloadAgain: (() -> Unit)? = null,
+    /** Keep, for an auto-saved video: turns it into a download. Null for a download. */
+    onKeep: (() -> Unit)? = null,
 ) {
+    val touch = isTouch()
+    // The phone's card plays on a tap and keeps the rest behind More: a whole download only.
+    val tapToPlay = touch && !picking && !row.missing && !row.partial
+    var menuOpen by remember { mutableStateOf(false) }
     val s = LocalStrings.current
     val details = listOfNotNull(
+        // A video playing left behind says so, in the one word the page's note explains (R2), first so a
+        // large font that cuts the line short cuts the chat's name and not the tag.
+        if (row.cached) s.downloadsAutoSaved else null,
         // A part-loaded video says both figures: "710 MB" alone reads as the size of the video,
         // while "710 MB of 1.4 GB" says what is on the disk and what would finish it.
         if (row.partial && row.totalBytes > row.bytes) {
@@ -1783,20 +2016,31 @@ private fun DownloadCard(
         row.chatTitle.ifBlank { null },
         // A part-loaded file still occupies its bytes, and that is the row a viewer looking for
         // space is most likely to want gone.
-        // A cached video was never asked for as a download, so it is cached, not downloaded.
         // A download that stopped part way says so, and what it holds here (user, 2026-10-18).
         if (row.partial) (if (row.cached) s.downloadsPartCached else s.downloadsUnfinishedOnDevice(size = s.formatter.bytes(row.bytes))) else null,
         if (row.missing) s.downloadsFileMissing else null,
     ).joinToString(DOT)
 
+    // The clean name the rest of the app uses for it, with the file's own name on a quiet line of
+    // its own under it, which tells two copies of one film apart. Only the words on screen change.
+    val item = remember(row.record) { row.record.toMediaItem() }
+    val name = com.tmplayer.ui.browse.rememberVideoName(item)
+    val fileName = remember(item, name) { com.tmplayer.ui.browse.fileNameLine(item, name) }
+
+    val pickTick = com.tmplayer.ui.components.rememberToggleTick()
     RowCard(
         accent = if (checked) MaterialTheme.colorScheme.primary else null,
-        onClick = if (picking) onToggle else null,
+        onClick = when {
+            picking -> ({ pickTick(!checked); onToggle() })
+            tapToPlay -> onPlay
+            // A television's auto-saved or part loaded card has its buttons; a tap does nothing here.
+            else -> null
+        },
         onHold = onHold,
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (picking) {
-                Checkbox(checked = checked, onCheckedChange = { onToggle() })
+                Checkbox(checked = checked, onCheckedChange = { pickTick(!checked); onToggle() })
                 Spacer(Modifier.width(8.dp))
             }
             run {
@@ -1804,18 +2048,30 @@ private fun DownloadCard(
                 // television and the desktop alike, so a download reads as the same kind of thing:
                 // the picture, or the generated cover until there is one.
                 VideoPosterThumb(
-                    item = row.record.toMediaItem(),
+                    item = item,
                     fraction = if (row.partial && row.totalBytes > 0) (row.bytes.toFloat() / row.totalBytes).coerceIn(0f, 1f) else 0f,
                 )
                 Spacer(Modifier.width(14.dp))
             }
             Column(Modifier.weight(1f)) {
                 Text(
-                    row.title,
+                    name,
                     style = MaterialTheme.typography.titleMedium,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
+                if (fileName != null) {
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        fileName,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                        maxLines = 1,
+                        // The end of a file name is its extension and release tags; the middle is
+                        // what goes when it does not fit.
+                        overflow = TextOverflow.MiddleEllipsis,
+                    )
+                }
                 if (details.isNotBlank()) {
                     Spacer(Modifier.height(4.dp))
                     Text(
@@ -1826,29 +2082,109 @@ private fun DownloadCard(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+                // The picture and the sound the file declares, where known (the one slot for format badges).
+                val formats = com.tmplayer.ui.components.rememberFormatTags(item)
+                if (formats.isNotEmpty()) {
+                    Spacer(Modifier.height(6.dp))
+                    com.tmplayer.ui.components.FormatBadgeRow(formats)
+                }
+            }
+            // A whole download on a phone: More, with Share, Save to folder and Delete behind it
+            // (and Keep first, on an auto-saved video).
+            if (tapToPlay) {
+                Box {
+                    com.tmplayer.ui.components.IconTip(s.commonMoreOptions) {
+                        PressIconButton(onClick = { menuOpen = true }) {
+                            Icon(TmIcons.MoreVert, contentDescription = s.commonMoreOptions, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    com.tmplayer.ui.components.TmDropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                        if (onKeep != null) {
+                            androidx.compose.material3.DropdownMenuItem(
+                                text = { Text(s.downloadsKeep) },
+                                leadingIcon = { Icon(TmIcons.Download, contentDescription = null) },
+                                onClick = {
+                                    menuOpen = false
+                                    onKeep()
+                                },
+                            )
+                        }
+                        if (onShare != null) {
+                            androidx.compose.material3.DropdownMenuItem(
+                                text = { Text(s.commonShare) },
+                                leadingIcon = { Icon(TmIcons.Share, contentDescription = null) },
+                                onClick = {
+                                    menuOpen = false
+                                    onShare()
+                                },
+                            )
+                        }
+                        if (onSaveToFolder != null) {
+                            androidx.compose.material3.DropdownMenuItem(
+                                text = { Text(s.downloadsSaveToFolder) },
+                                leadingIcon = { Icon(TmIcons.Folder, contentDescription = null) },
+                                onClick = {
+                                    menuOpen = false
+                                    onSaveToFolder()
+                                },
+                            )
+                        }
+                        if (onSaveToGallery != null) {
+                            androidx.compose.material3.DropdownMenuItem(
+                                text = { Text(s.downloadsSaveToGallery) },
+                                leadingIcon = { Icon(TmIcons.Image, contentDescription = null) },
+                                onClick = {
+                                    menuOpen = false
+                                    onSaveToGallery()
+                                },
+                            )
+                        }
+                        if (onDelete != null) {
+                            androidx.compose.material3.DropdownMenuItem(
+                                text = { Text(s.commonDelete, color = MaterialTheme.colorScheme.error) },
+                                leadingIcon = { Icon(TmIcons.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+                                onClick = {
+                                    menuOpen = false
+                                    onDelete()
+                                },
+                            )
+                        }
+                    }
+                }
             }
         }
         // Hidden while picking: a Delete button inside something the viewer is tapping to select
-        // is a mistake waiting to be made.
-        if (!picking) {
+        // is a mistake waiting to be made. A phone's whole download has its More instead.
+        if (!picking && !tapToPlay) {
             CardActions {
                 when {
                     // Something took the file. The record is all that is left to deal with.
-                    row.missing -> SecondaryAction(s.commonRemove, TmIcons.Delete, onDelete, danger = true)
+                    row.missing -> {
+                        onDownloadAgain?.let { PrimaryAction(s.downloadsDownloadAgain, TmIcons.Download, it) }
+                        SecondaryAction(s.commonRemove, TmIcons.Delete, onDelete ?: {}, danger = true)
+                    }
                     row.cached -> {
+                        // A phone's card plays on a tap; a television's needs the button.
                         PrimaryAction(s.navWatch, TmIcons.Play, onPlay)
-                        // The share slot's place: what a cached video wants is keeping.
-                        SecondaryAction(s.downloadsSaveToDownloads, TmIcons.Download, onShare)
-                        IconOnlyAction(s.commonDelete, TmIcons.Delete, onDelete, danger = true)
+                        // What an auto-saved video wants is keeping (R2); deleting it is the icon.
+                        if (onKeep != null) SecondaryAction(s.downloadsKeep, TmIcons.Download, onKeep)
+                        if (onDelete != null) IconOnlyAction(s.commonDelete, TmIcons.Delete, onDelete, danger = true)
                     }
                     row.partial -> {
                         PrimaryAction(s.commonResume, TmIcons.Refresh, onPlay)
-                        IconOnlyAction(s.commonDelete, TmIcons.Delete, onDelete, danger = true)
+                        if (onDelete != null) IconOnlyAction(s.commonDelete, TmIcons.Delete, onDelete, danger = true)
                     }
                     else -> {
                         PrimaryAction(s.navWatch, TmIcons.Play, onPlay)
-                        SecondaryAction(s.commonShare, TmIcons.Share, onShare)
-                        IconOnlyAction(s.commonDelete, TmIcons.Delete, onDelete, danger = true)
+                        // With Save to folder beside it there is no room for two words on a
+                        // phone: both "Watch" and "Share" were cut to a letter. Share goes to an icon.
+                        if (onSaveToFolder != null) {
+                            if (onShare != null) IconOnlyAction(s.commonShare, TmIcons.Share, onShare)
+                            IconOnlyAction(s.downloadsSaveToFolder, TmIcons.Folder, onSaveToFolder)
+                        } else if (onShare != null) {
+                            SecondaryAction(s.commonShare, TmIcons.Share, onShare)
+                        }
+                        if (onDelete != null) IconOnlyAction(s.commonDelete, TmIcons.Delete, onDelete, danger = true)
                     }
                 }
             }
@@ -1864,7 +2200,7 @@ private fun DownloadCard(
  * service only writes on completion.
  */
 @Composable
-private fun ActiveDownloadCard(
+internal fun ActiveDownloadCard(
     progress: OfflineDownloads.Progress,
     place: Int,
     onPause: () -> Unit,
@@ -1907,6 +2243,13 @@ private fun ActiveDownloadCard(
             fraction?.let { s.formatter.percent(it.toDouble()) },
             size,
         ).joinToString(DOT)
+        // Why it is not moving, in the same place the other waits say it, so a viewer who sees a
+        // stalled queue while watching something knows the stream has the line.
+        OfflineDownloads.Stage.Yielding -> listOfNotNull(
+            s.downloadsWaitingPlayback,
+            fraction?.let { s.formatter.percent(it.toDouble()) },
+            size,
+        ).joinToString(DOT)
         OfflineDownloads.Stage.Moving ->
             if (progress.heldByPlayer) s.downloadsFinishesAfterPlayback else s.downloadsMovingIntoDownloads
         OfflineDownloads.Stage.Running -> listOfNotNull(
@@ -1922,9 +2265,10 @@ private fun ActiveDownloadCard(
     // since that is space a viewer looking for room can get back (user, 2026-10-18).
     val held = stage != OfflineDownloads.Stage.Running && stage != OfflineDownloads.Stage.Moving &&
         progress.downloadedBytes > 0
+    val name = com.tmplayer.ui.browse.rememberVideoName(remember(progress.request) { progress.request.item() })
     RowCard(accent = if (failed) MaterialTheme.colorScheme.error.copy(alpha = 0.5f) else null) {
         Text(
-            progress.title,
+            name,
             style = MaterialTheme.typography.titleMedium,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
@@ -1990,7 +2334,7 @@ private fun ActiveDownloadCard(
                     }
                 // It will start itself the moment the signal is back, so the useful offer is the
                 // other one: hold it, and do not.
-                OfflineDownloads.Stage.Offline, OfflineDownloads.Stage.NoWifi ->
+                OfflineDownloads.Stage.Offline, OfflineDownloads.Stage.NoWifi, OfflineDownloads.Stage.Yielding ->
                     PrimaryAction(s.commonPause, TmIcons.Pause, onPause)
                 // Nothing to pause that has not started. Cancel below fills the row on its own.
                 OfflineDownloads.Stage.Queued -> Unit
@@ -2008,15 +2352,24 @@ private fun ActiveDownloadCard(
 }
 
 /**
- * The height an empty tab's message is given. A phone's share of the screen centres it in the
- * space under the storage card. A television's would not fit: the card and the switch already take
+ * The room an empty section's message is given. A phone's share of the screen centres it in the
+ * space under the storage card, and grows with the message where the share is too short for it. A television's would not fit: the card and the switch already take
  * most of a 540 dp screen, so a share of the whole list put the message's last line under the
  * bottom edge, and with nothing focusable down there the remote could never scroll to it. There
  * the message takes only the room it needs, straight under the switch.
  */
 @Composable
-private fun LazyItemScope.emptyStateHeight(fraction: Float): Modifier =
-    if (isTouch()) Modifier.fillParentMaxHeight(fraction) else Modifier.padding(top = 8.dp)
+private fun EmptyState(fraction: Float, viewport: androidx.compose.ui.unit.Dp, content: @Composable () -> Unit) {
+    // At least the share, never at most: a phone on its side has a short list, and a fixed share
+    // of it (fillParentMaxHeight) cut the message off after a line or two and let the Recently
+    // played heading under it draw over the rest (2026-10-22). The message's own height wins.
+    Box(
+        if (isTouch()) Modifier.fillMaxWidth().heightIn(min = viewport * fraction) else Modifier.padding(top = 8.dp),
+        contentAlignment = Alignment.Center,
+        // BigEmpty fills what it is given: handed the least height, it centres in at least that.
+        propagateMinConstraints = true,
+    ) { content() }
+}
 
 /**
  * Downloads on a phone, drawn like the pages behind the picture it is reached from (History is the
@@ -2041,81 +2394,118 @@ private fun PhoneDownloads(
     allChosen: Boolean,
     onBack: () -> Unit,
     onSelect: () -> Unit,
-    onDeleteAll: () -> Unit,
     onLeavePicking: () -> Unit,
     onSelectAll: () -> Unit,
     onShareChosen: () -> Unit,
+    onSaveChosen: () -> Unit,
+    /** Save to gallery for the selection; null where there is no gallery to save to. */
+    onSaveChosenToGallery: (() -> Unit)?,
+    /** The selection's total size, and the line when it is more than the last folder has room for. */
+    chosenSize: String?,
+    chosenWarning: String?,
     onDeleteChosen: () -> Unit,
     listState: androidx.compose.foundation.lazy.LazyListState,
+    pageTiles: PageTiles,
     body: LazyListScope.() -> Unit,
 ) {
     val s = LocalStrings.current
     val hosted = LocalTouchChrome.current != null
     val actions: (@Composable RowScope.() -> Unit)? = if (canSelect && !picking) {
         {
+            // Select, and nothing else up here: Delete all went (Select all and Delete, or Free up
+            // space's review, say the same), so the pill is one plain button.
             FloatingBarIcon(TmIcons.Checklist, s.downloadsSelect, onSelect)
-            // Behind the dots: a button that empties the list should take two presses, not one.
-            BarOverflow(listOf(s.downloadsDeleteAll to onDeleteAll))
         }
     } else {
         null
     }
-    TouchPage(TouchPageSpec(current = null, inProfile = true, hidden = picking, actions = actions))
+    TouchPage(TouchPageSpec(current = com.tmplayer.ui.browse.TouchDestination.Downloads, hidden = picking, actions = actions))
+    // The Downloads button pressed again on its own page takes the list back to its top, as a tab bar does.
+    com.tmplayer.ui.browse.ScrollToTopOnReselect(com.tmplayer.ui.browse.TouchDestination.Downloads) { animate -> listState.toTop(animate) }
 
     val compact = rememberCompactChrome()
     val navigationBar = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     // The list's end clears whatever floats over it: the selection's bar, the app's bar, or the
     // sticky bar standing in for it.
+    // The app's bar and the pill of this page's buttons are counted here too, not only read from
+    // LocalBottomChrome, so the last card's Delete and an active card's Pause and Cancel come out
+    // from under them at the list's end even on a frame where the host has not yet heard this
+    // page's buttons (portrait: the bar with the pill over it; a rail: the pill alone).
+    val shell = if (hosted) {
+        navigationBar + com.tmplayer.ui.browse.touchShellClearance(
+            withActions = actions != null,
+            rail = com.tmplayer.ui.browse.LocalTouchRail.current,
+        )
+    } else {
+        0.dp
+    }
     val bottom = when {
         picking || (!hosted && actions != null) -> navigationBar + FloatingChrome.clearance(compact)
-        else -> maxOf(LocalBottomChrome.current, navigationBar) + 16.dp
+        else -> maxOf(LocalBottomChrome.current, shell, navigationBar) + 16.dp
     }
-    val scroll = TopAppBarDefaults.enterAlwaysScrollBehavior()
+    val moved = listState.rememberMoved()
 
     Box(Modifier.fillMaxSize().background(Tone.background)) {
         Scaffold(
             containerColor = Tone.background,
-            modifier = Modifier.nestedScroll(scroll.nestedScrollConnection),
-            topBar = { FloatingPageTitle({ Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) }, scroll) },
+            topBar = {
+                // A fixed header with Back in it, so the list never runs under a floating button.
+                PageHeader(
+                    { Text(title, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+                    backIcon = if (picking) TmIcons.Close else TmIcons.ArrowBack,
+                    // While picking, the button leaves the selection rather than the screen: that
+                    // is what Back does here, and the two must not disagree.
+                    backLabel = if (picking) s.downloadsLeaveSelection else s.commonBack,
+                    onBack = if (picking) onLeavePicking else onBack,
+                    scrolled = moved,
+                )
+            },
             // The list runs to the foot of the window, under the bars that float over it.
             contentWindowInsets = WindowInsets.statusBars,
         ) { padding ->
             // One page, no tabs: the sections follow one another down the list.
             Column(Modifier.fillMaxSize().padding(padding)) {
-                Box(Modifier.fillMaxSize()) {
+                BoxWithConstraints(Modifier.fillMaxSize()) {
+                    // The cards stand in a centred column on a tablet or an open foldable (U17).
+                    val gutter = com.tmplayer.ui.components.largePaneGutter(maxWidth)
                     LazyColumn(
                         state = listState,
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(bottom = bottom),
+                        modifier = Modifier.fillMaxSize().dropStaleArrowRepeats().pageKeys(listState, pageTiles),
+                        contentPadding = PaddingValues(start = gutter, end = gutter, bottom = bottom),
                         content = body,
                     )
                     ScrollToTop(listState)
+                    FastScroller(listState)
                 }
             }
         }
 
-        FloatingBackButton(
-            icon = if (picking) TmIcons.Close else TmIcons.ArrowBack,
-            // While picking, the button leaves the selection rather than the screen: that is what
-            // Back does here, and the two must not disagree.
-            label = if (picking) s.downloadsLeaveSelection else s.commonBack,
-            onClick = if (picking) onLeavePicking else onBack,
-            modifier = Modifier.align(Alignment.TopStart),
-        )
-
         if (picking) {
             StickyActionBar(Modifier.align(Alignment.BottomCenter), compact = compact, fill = true) {
-                Text(
-                    if (chosenCount == 0) s.downloadsSelectVideos else s.downloadsSelected(count = chosenCount),
-                    style = MaterialTheme.typography.titleSmall,
-                    color = Tone.text,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f).padding(start = 14.dp),
-                )
+                Column(Modifier.weight(1f).padding(start = 14.dp)) {
+                    Text(
+                        if (chosenCount == 0) s.downloadsSelectVideos else s.downloadsSelected(count = chosenCount),
+                        style = MaterialTheme.typography.titleSmall,
+                        color = Tone.text,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    // The running total, or in red when the last folder saved to has less room.
+                    (chosenWarning ?: chosenSize)?.let {
+                        Text(
+                            it,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (chosenWarning != null) MaterialTheme.colorScheme.error else Tone.muted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
                 // Everything the list is showing, and never more than that.
                 TextButton(onClick = onSelectAll, enabled = !allChosen) { Text(s.downloadsSelectAll, maxLines = 1) }
                 FloatingBarIcon(TmIcons.Share, s.commonShare, onShareChosen, enabled = chosenCount > 0)
+                FloatingBarIcon(TmIcons.Folder, s.downloadsSaveToFolder, onSaveChosen, enabled = chosenCount > 0)
+                onSaveChosenToGallery?.let { FloatingBarIcon(TmIcons.Image, s.downloadsSaveToGallery, it, enabled = chosenCount > 0) }
                 FloatingBarIcon(TmIcons.Delete, s.commonDelete, onDeleteChosen, tint = MaterialTheme.colorScheme.error, enabled = chosenCount > 0)
             }
         } else if (!hosted && actions != null) {
@@ -2145,22 +2535,37 @@ private fun TvDownloads(
     allChosen: Boolean,
     onBack: () -> Unit,
     onSelect: () -> Unit,
-    onDeleteAll: () -> Unit,
     onLeavePicking: () -> Unit,
     onSelectAll: () -> Unit,
     onShareChosen: () -> Unit,
+    /** Save to folder; on a television without a folder picker it explains why it cannot. */
+    onSaveChosen: () -> Unit,
+    chosenSize: String?,
+    chosenWarning: String?,
     onDeleteChosen: () -> Unit,
     listState: androidx.compose.foundation.lazy.LazyListState,
-    /** Bumped after a delete, whose row took the remote with it: focus goes back to the tab. */
+    pageTiles: PageTiles,
+    /**
+     * Bumped when a delete left no row to go on to (or took several at once): focus goes back to
+     * the tab.
+     */
     refocus: Int = 0,
     body: LazyListScope.() -> Unit,
 ) {
     val s = LocalStrings.current
-    val tabFocus = remember { List(3) { FocusRequester() } }
+    val tabFocus = remember { List(2) { FocusRequester() } }
+    // The remote on the title row, the tabs or anything else above the list brings the list back to its first item, so the
+    // storage card and the first row stand whole under the tabs (it stayed cut after Up, Mi TV, 2026-11-25).
+    val topScope = androidx.compose.runtime.rememberCoroutineScope()
+    val listToTop: (androidx.compose.ui.focus.FocusState) -> Unit = { state ->
+        if (state.hasFocus && (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0)) {
+            topScope.launch { listState.scrollToItem(0) }
+        }
+    }
     LaunchedEffect(refocus) {
         if (refocus == 0) return@LaunchedEffect
         withFrameNanos { }
-        runCatching { tabFocus[tab].requestFocus() }
+        val _ = runCatching { tabFocus[tab].requestFocus() }
     }
     // The remote lands on the tab being shown, as the rail lands on the page being shown: before
     // this nothing held focus until the first press, which then went to Back.
@@ -2183,7 +2588,7 @@ private fun TvDownloads(
         // title (the bar marks the account's picture, not Downloads) and no back button but the
         // one that leaves a selection.
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp).onFocusChanged(listToTop),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (picking) {
@@ -2200,7 +2605,7 @@ private fun TvDownloads(
                     when {
                         !picking -> s.downloadsTitle
                         chosenCount == 0 -> s.downloadsSelectVideos
-                        else -> s.downloadsSelected(count = chosenCount)
+                        else -> listOfNotNull(s.downloadsSelected(count = chosenCount), chosenSize).joinToString(DOT)
                     },
                     style = TvTheme.typography.titleLarge,
                     color = Tone.text,
@@ -2214,30 +2619,31 @@ private fun TvDownloads(
                         TvPill(s.downloadsSelectAll, TmIcons.Checklist, enabled = !allChosen, onClick = onSelectAll)
                         if (chosenCount > 0) {
                             TvPill(s.commonShare, TmIcons.Share, onClick = onShareChosen)
+                            TvPill(s.downloadsSaveToFolder, TmIcons.Folder, onClick = onSaveChosen)
                             TvPill(s.commonDelete, TmIcons.Delete, danger = true, onClick = onDeleteChosen)
                         }
                     }
-                    canSelect -> {
-                        TvPill(s.downloadsSelect, TmIcons.Checklist, onClick = onSelect)
-                        TvPill(s.downloadsDeleteAll, TmIcons.Delete, danger = true, onClick = onDeleteAll)
-                    }
+                    canSelect -> TvPill(s.downloadsSelect, TmIcons.Checklist, onClick = onSelect)
                 }
             }
         }
         Spacer(Modifier.height(16.dp))
         Row(
-            Modifier.padding(horizontal = 16.dp).focusRestorer(tabFocus[tab]),
+            Modifier.padding(horizontal = 16.dp).onFocusChanged(listToTop).focusRestorer(tabFocus[tab]),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             TvPill(tabLabel(ONGOING), TmIcons.Download, selected = tab == ONGOING, modifier = Modifier.focusRequester(tabFocus[ONGOING])) { onTab(ONGOING) }
             TvPill(tabLabel(COMPLETED), TmIcons.CheckCircle, selected = tab == COMPLETED, modifier = Modifier.focusRequester(tabFocus[COMPLETED])) { onTab(COMPLETED) }
-            TvPill(tabLabel(CACHED), TmIcons.Clock, selected = tab == CACHED, modifier = Modifier.focusRequester(tabFocus[CACHED])) { onTab(CACHED) }
         }
         Spacer(Modifier.height(8.dp))
         Box(Modifier.fillMaxSize()) {
             LazyColumn(
                 state = listState,
-                modifier = Modifier.fillMaxSize().keepTopInSight(listState),
+                modifier = Modifier
+                    .fillMaxSize()
+                    // The first and last 24 dp melt into the page where there is more that way: no half cut line.
+                    .softVerticalEdges(Tone.background, atTop = { listState.canScrollBackward }, atBottom = { listState.canScrollForward })
+                    .keepTopInSight(listState).dropStaleArrowRepeats().pageKeys(listState, pageTiles),
                 contentPadding = PaddingValues(bottom = Tv.SafeV),
                 content = body,
             )
@@ -2245,6 +2651,15 @@ private fun TvDownloads(
         }
     }
 }
+
+/** Frames the row the remote goes to after a removal is asked for the focus over. */
+private const val ROW_FOCUS_TRIES = 10
+
+/** How long Undo stays on a cancelled download before its part file goes (a touch screen). */
+internal const val CANCEL_UNDO_MS = 5_000L
+
+/** How long a cancelled download is waited for to leave the queue before the remote moves on. */
+private const val ROW_GONE_WAIT_MS = 3_000L
 
 /**
  * A pill on the television's Downloads page: a tab, an action on a card or in the heading.
@@ -2254,7 +2669,7 @@ private fun TvDownloads(
  * ring in daylight where that fill alone is too pale. [danger] fills red under the remote.
  */
 @Composable
-private fun TvPill(
+internal fun TvPill(
     label: String,
     icon: ImageVector?,
     modifier: Modifier = Modifier,
@@ -2284,40 +2699,58 @@ private fun TvPill(
         selected -> Tone.accent
         else -> Tone.text
     }
-    Row(
-        modifier
-            .height(48.dp)
-            .clip(CircleShape)
-            .background(background)
-            .focusRing(focused && !danger, CircleShape)
-            .semantics { if (selected) this.selected = true }
-            .clickable(interactionSource = interactions, indication = null, role = Role.Button) { if (enabled) onClick() }
-            .alpha(if (enabled) 1f else 0.5f)
-            // An icon on its own gets even padding, so the pill comes out round rather than wide.
-            .padding(horizontal = if (showLabel) 18.dp else 13.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
-    ) {
-        if (icon != null) {
-            Icon(icon, contentDescription = if (showLabel) null else label, tint = foreground, modifier = Modifier.size(22.dp))
+    // A wordless pill says its name in a tip under it while the remote is on it (WP-14), as the
+    // browse headers' icons do; the row below carries the name for a screen reader.
+    val pill: @Composable (Modifier) -> Unit = { own ->
+        Row(
+            own
+                .height(48.dp)
+                .clip(CircleShape)
+                .background(background)
+                .focusRing(focused && !danger, CircleShape)
+                .semantics {
+                    if (selected) this.selected = true
+                    // A pill with no word on it is still named, for a screen reader and for the tip.
+                    if (!showLabel) contentDescription = label
+                }
+                .clickable(interactionSource = interactions, indication = null, role = Role.Button) { if (enabled) onClick() }
+                .alpha(if (enabled) 1f else 0.5f)
+                // An icon on its own gets even padding, so the pill comes out round rather than wide.
+                .padding(horizontal = if (showLabel) 18.dp else 13.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+        ) {
+            if (icon != null) {
+                Icon(icon, contentDescription = null, tint = foreground, modifier = Modifier.size(22.dp))
+            }
+            if (showLabel) {
+                TvText(
+                    label,
+                    style = TvTheme.typography.bodyLarge,
+                    fontWeight = if (selected || focused) FontWeight.SemiBold else FontWeight.Normal,
+                    color = foreground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
-        if (showLabel) {
-            TvText(
-                label,
-                style = TvTheme.typography.bodyLarge,
-                fontWeight = if (selected || focused) FontWeight.SemiBold else FontWeight.Normal,
-                color = foreground,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+    }
+    if (showLabel) {
+        pill(modifier)
+    } else {
+        Box(modifier) {
+            com.tmplayer.ui.components.FocusTip(focused, label)
+            pill(Modifier)
         }
     }
 }
 
-/** The three tabs, as indices, because that is what [TabRow] counts in. */
+/** The storage card's test tag. */
+internal const val STORAGE_CARD_TAG = "downloads-storage"
+
+/** The two tabs, as indices: what is coming down, and what is on this device (downloaded and auto-saved together). */
 private const val ONGOING = 0
 private const val COMPLETED = 1
-private const val CACHED = 2
 
 /** The separator these rows join their figures with, spaced as the rest of the app spaces it. */
 private const val DOT = "  ·  "

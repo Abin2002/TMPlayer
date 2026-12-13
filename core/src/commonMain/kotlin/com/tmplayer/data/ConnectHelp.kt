@@ -7,34 +7,14 @@ import dev.g000sha256.tdl.dto.ConnectionStateReady
 import dev.g000sha256.tdl.dto.ConnectionStateUpdating
 import dev.g000sha256.tdl.dto.ConnectionStateWaitingForNetwork
 
-/**
- * Where TDLib's line to Telegram stands, as its `updateConnectionState` says.
- *
- * [Starting] is before the client has said anything at all, which is also what a client that has
- * just been replaced is.
- */
-enum class TelegramLink {
-    Starting,
-    WaitingForNetwork,
-    ConnectingToProxy,
-    Connecting,
-    Updating,
-    Ready,
-    ;
-
-    /** Requests are answered from [Updating] on, so both count as connected (see [Td.connected]). */
-    val isUp: Boolean get() = this == Updating || this == Ready
-
-    companion object {
-        fun of(state: ConnectionState): TelegramLink = when (state) {
-            is ConnectionStateWaitingForNetwork -> WaitingForNetwork
-            is ConnectionStateConnectingToProxy -> ConnectingToProxy
-            is ConnectionStateConnecting -> Connecting
-            is ConnectionStateUpdating -> Updating
-            is ConnectionStateReady -> Ready
-            else -> Connecting
-        }
-    }
+/** TDLib's `updateConnectionState`, as the [TelegramLink] it means. */
+fun TelegramLink.Companion.of(state: ConnectionState): TelegramLink = when (state) {
+    is ConnectionStateWaitingForNetwork -> TelegramLink.WaitingForNetwork
+    is ConnectionStateConnectingToProxy -> TelegramLink.ConnectingToProxy
+    is ConnectionStateConnecting -> TelegramLink.Connecting
+    is ConnectionStateUpdating -> TelegramLink.Updating
+    is ConnectionStateReady -> TelegramLink.Ready
+    else -> TelegramLink.Connecting
 }
 
 /** The kind of network the device is on, which is what TDLib's `setNetworkType` takes. */
@@ -76,6 +56,15 @@ data class NetworkFacts(
     /** Whether going from [before] to this is a different network, which TDLib must be told about. */
     fun isSwitchFrom(before: NetworkFacts): Boolean =
         hasNetwork && internet && (id != before.id || kind != before.kind || vpn != before.vpn || !before.hasNetwork || !before.internet)
+
+    /**
+     * Whether going from [before] to this is worth asking the metadata that could not be had for
+     * again ([com.tmplayer.online.OnlineMetadata.networkChanged]): another network, the network
+     * back, or this one newly validated (a portal signed in to). Not the first reading at start
+     * ([before] not [known]), when nothing has been asked yet.
+     */
+    fun reopensFrom(before: NetworkFacts): Boolean =
+        before.known && hasNetwork && internet && (isSwitchFrom(before) || (validated && !before.validated))
 }
 
 /** What the connecting screen says it is doing, one line, kept current. */
@@ -88,6 +77,21 @@ enum class ConnectStep {
 
     /** Connected, and the sign in or the session is being opened over it. */
     Opening,
+}
+
+/** Where the line to Telegram stands, see [ConnectAdvice.reach]. */
+enum class Reach {
+    /** Requests are being answered. */
+    Connected,
+
+    /** The device has no network, or TDLib is waiting for one. */
+    DeviceOffline,
+
+    /** A proxy is in use and TDLib is still connecting through it. */
+    ThroughProxy,
+
+    /** The device is online and TDLib is connecting without an answer: blocked, a portal, a VPN, or a slow line. */
+    TelegramNotAnswering,
 }
 
 /** The likeliest reason, once the wait has gone on too long, in the order it is checked. */
@@ -104,8 +108,17 @@ enum class ConnectHint {
     /** A VPN is on, and may be the thing in the way. */
     Vpn,
 
-    /** The network is up and Telegram is not answering: blocked, most likely. A proxy helps. */
+    /**
+     * Other sites answer and Telegram does not ([SessionCheck.blocked]): blocked, most likely. The
+     * only hint that suggests a proxy.
+     */
     MaybeBlocked,
+
+    /**
+     * Telegram is not answering and nothing says why: no sign of a block, so no proxy is
+     * suggested, only that the app keeps trying (HX23). A wait that merely went on is not a block.
+     */
+    NotAnswering,
 }
 
 /**
@@ -135,6 +148,28 @@ object ConnectAdvice {
     }
 
     /**
+     * Where the line to Telegram stands as far as a viewer is concerned, told from TDLib's own
+     * state ([TelegramLink], which keeps Connecting, ConnectingToProxy and WaitingForNetwork
+     * apart) and what the platform says about the network. [DeviceOffline] has the offline pill
+     * already; the other two are "online, and Telegram does not answer".
+     */
+    fun reach(link: TelegramLink, network: NetworkFacts): Reach = when {
+        link.isUp -> Reach.Connected
+        link == TelegramLink.WaitingForNetwork || (network.known && network.status == NetworkStatus.Offline) -> Reach.DeviceOffline
+        link == TelegramLink.ConnectingToProxy -> Reach.ThroughProxy
+        else -> Reach.TelegramNotAnswering
+    }
+
+    /**
+     * Whether a signed in session is held up on Telegram while the device is online: the banner's
+     * condition, before its wait ([Td] counts [Td]'s 20 s over it and clears it with hysteresis,
+     * see [AuthStall.watchWaiting]). Only while the app is on view ([shown]); a device that is
+     * offline is the offline pill's, not this one's.
+     */
+    fun unreachable(auth: AuthState, link: TelegramLink, network: NetworkFacts, shown: Boolean): Boolean =
+        shown && auth is AuthState.Ready && reach(link, network).let { it == Reach.TelegramNotAnswering || it == Reach.ThroughProxy }
+
+    /**
      * What the platform reports, in the words the help shows under the hint: the kind of network,
      * then whatever about it is worth checking. Empty where the platform reports nothing.
      */
@@ -158,14 +193,31 @@ object ConnectAdvice {
         return notes
     }
 
-    fun hint(link: TelegramLink, network: NetworkFacts, proxyOn: Boolean): ConnectHint = when {
+    /**
+     * The likeliest reason, checked in order. A block is said only with [evidence] of one
+     * ([SessionCheck.blocked]); before the line is checked, or when Telegram's data centres answer,
+     * the hint says Telegram is not answering and suggests nothing.
+     */
+    fun hint(
+        link: TelegramLink,
+        network: NetworkFacts,
+        proxyOn: Boolean,
+        evidence: LineEvidence = LineEvidence(),
+    ): ConnectHint = when {
         link == TelegramLink.WaitingForNetwork -> ConnectHint.Offline
         network.known && network.status == NetworkStatus.Offline -> ConnectHint.Offline
         network.known && network.captivePortal -> ConnectHint.CaptivePortal
         proxyOn || link == TelegramLink.ConnectingToProxy -> ConnectHint.ProxyNotAnswering
         network.known && network.vpn -> ConnectHint.Vpn
-        else -> ConnectHint.MaybeBlocked
+        SessionCheck.blocked(network.status == NetworkStatus.Online, evidence) -> ConnectHint.MaybeBlocked
+        else -> ConnectHint.NotAnswering
     }
+
+    /**
+     * Whether the proxy button says "Use a proxy" (a suggestion) rather than the neutral "Proxy
+     * settings": only for a block with evidence behind it, and never once a proxy is on.
+     */
+    fun suggestsProxy(hint: ConnectHint, proxyOn: Boolean): Boolean = !proxyOn && hint == ConnectHint.MaybeBlocked
 }
 
 /** One thing the platform says about its network, for the help's "This device reports" line. */

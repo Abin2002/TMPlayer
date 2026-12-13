@@ -27,6 +27,7 @@ import { langPaths } from '../../../i18n/paths';
 import { english, format, text } from '../../../i18n/t';
 import { l as link } from '../../../i18n/links';
 import { formatDay, lastmod } from '../../../lib/lastmod';
+import { releases } from '../../../lib/releases';
 
 export const getStaticPaths = langPaths;
 const { lang } = Astro.props;
@@ -52,7 +53,10 @@ interface App {
   stats?: Fact;
   checked: string;
 }
-const apps = data.apps as App[];
+// TMPlayer's own row names its latest release, so it never goes stale between checks.
+const apps = (data.apps as App[]).map((x) =>
+  x.self && releases[0] ? { ...x, updated: { ...x.updated, version: releases[0].version, day: releases[0].day } } : x,
+);
 const checked = day(data.checked);
 
 // A fact cell: its catalog string with the row's values, dates in the page's language.
@@ -63,7 +67,7 @@ function fact(f: Fact): string {
   return format(lang, a(f.k), vars);
 }
 // Platform names stay as they are; only the phones are words.
-const platform = (p: string) => (p === 'android_phones' || p === 'phones' ? t(a(`platform_${p}`)) : p);
+const platform = (p: string) => (['android_phones', 'phones', 'samsung_lg'].includes(p) ? t(a(`platform_${p}`)) : p);
 
 const tevegram = data.apps.find((x) => x.name === 'Tevegram')!;
 const tvForTelegram = data.apps.find((x) => x.name === 'tv for Telegram')!;
@@ -196,7 +200,7 @@ const itemList = {
   {/* One page per app people search for by name (src/pages/alternatives/[slug].astro), in English. */}
   <StarBand lede={t('android_tv.a_tv_app_outside_the')} />
 
-  <Band wave id="one-by-one" title={t(a('one_h'))} sub={t(a('one_sub'))}>
+  <Band id="one-by-one" title={t(a('one_h'))} sub={t(a('one_sub'))}>
     <Cards>
       {vs.pages.map((x) => <LinkCard href={`/alternatives/${x.slug}/`} icon="tv-card" title={x.id === 'telegram' ? t(a('one_telegram_h')) : x.name} body={t(a(`one_${x.id}`))} go={t(a('one_go'))} />)}
     </Cards>
@@ -221,7 +225,7 @@ const itemList = {
   <Band wave id="apple-tv" title={t(a('apple_title'))}>
     <div class="section-body prose-band" data-reveal>
       <p>{t(a('apple_p1'))}</p>
-      <p><T k={a('apple_p2')} vars={{ ...tevegram.price, price: tvForTelegram.price.price! }}><a href={tevegram.also!.url} rel={nofollow} slot="a1">{tevegram.name}</a><a href={tvForTelegram.url} rel={nofollow} slot="a2">{tvForTelegram.name}</a></T></p>
+      <p><T k={a('apple_p2')} vars={{ monthly: tevegram.price.monthly!, yearly: tevegram.price.yearly!, lifetime: tevegram.price.lifetime!, price: tvForTelegram.price.price! }}><a href={tevegram.also!.url} rel={nofollow} slot="a1">{tevegram.name}</a><a href={tvForTelegram.url} rel={nofollow} slot="a2">{tvForTelegram.name}</a></T></p>
     </div>
   </Band>
 

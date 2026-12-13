@@ -15,6 +15,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
@@ -37,6 +39,7 @@ import com.tmplayer.ui.icons.TmIcons
 import com.tmplayer.ui.theme.TmMaterialTheme
 import com.tmplayer.ui.theme.Tone
 import org.jetbrains.skia.EncodedImageFormat
+import com.tmplayer.desktop.assumeShots
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -167,13 +170,55 @@ class SelectedAndEmptyShotsTest {
         }
     }
 
+    /**
+     * History's selection bar over a page under the floating bar: lifted by [footClearance], so
+     * its buttons stand clear of the bar, which is drawn over the page (2026-10-27: the bar sat at
+     * 16 dp and Remove was under it). The `before` shot keeps the old 16 dp for comparison.
+     */
+    @Test
+    fun historySelectionBarClearsTheFloatingBar() {
+        shell.go(Destination.History)
+        val ids = listOf("a", "b", "c")
+        for (lifted in listOf(false, true)) {
+            var barBottom = 0f
+            val selection = GridSelection(history = true) { ids.getOrNull(it) }
+            selection.selectAll(ids.take(2))
+            val density = Density(1.5f)
+            ImageComposeScene(1440, 630, density) {
+                TmMaterialTheme(dark = true) {
+                    Surface(Modifier.fillMaxSize(), color = Tone.background) {
+                        NavFrame(shell, null, null) {
+                            Box(Modifier.fillMaxSize()) {
+                                HistorySelectionBar(
+                                    selection, ids, {},
+                                    Modifier.align(androidx.compose.ui.Alignment.BottomCenter)
+                                        .padding(bottom = if (lifted) footClearance() else 16.dp)
+                                        .onGloballyPositioned { barBottom = it.boundsInRoot().bottom },
+                                )
+                            }
+                        }
+                    }
+                }
+            }.use { scene ->
+                scene.render(0)
+                save("history-selection-${if (lifted) "after" else "before"}.png", scene.render(1_500_000_000).png())
+            }
+            if (lifted) {
+                // The floating bar's top edge: NavBarClearance is the bar, its margin and an 8 dp gap.
+                val navTop = 630 - with(density) { (NavBarClearance - 8.dp).toPx() }
+                assertTrue("selection bar ends at $barBottom, under the floating bar from $navTop", barBottom <= navTop)
+            }
+        }
+    }
+
     /** The empty pages: half way through arriving, and at rest. */
     @Test
     fun emptyStatesDrawTheirPicture() {
+        assumeShots()
         val pages: List<Pair<String, @Composable () -> Unit>> = listOf(
             "no-videos" to { StateBox(UiState.Empty("No playable videos in this chat.")) {} },
             "no-match" to { StateBox(UiState.Empty("Nothing in this chat matches “lecture”.", icon = TmIcons.SearchRemove)) {} },
-            "hidden" to { StateBox(UiState.Empty("No videos here between 100 MB and 2 GB.", StateAction.ShowHidden), onAction = {}) {} },
+            "hidden" to { StateBox(UiState.Empty("No videos here between 100 MB and 2 GB. Change the minimum and maximum size in Settings.", icon = TmIcons.FilterHorizontal)) {} },
             "error" to { StateBox(UiState.Error("Telegram did not answer."), onRetry = {}) {} },
             "watched" to { EmptyNote(HistoryTab.Watched.emptyIcon, "Nothing watched yet. Videos you finish, or mark as watched, appear here.") },
             "unread" to { EmptyNote(com.tmplayer.ui.browse.ChatFilter.Unread.emptyIcon, "Nothing unread. You're up to date.") },
@@ -185,6 +230,8 @@ class SelectedAndEmptyShotsTest {
                     listOf(
                         com.tmplayer.data.ArchiveFile(1, 3, 3, "Lectures 2024.zip", 734_003_200, 0, com.tmplayer.data.ArchiveKind.Zip),
                         com.tmplayer.data.ArchiveFile(1, 2, 2, "Course.part2.rar", 2_000_000_000, 0, com.tmplayer.data.ArchiveKind.Rar, volume = true),
+                        com.tmplayer.data.ArchiveFile(1, 1, 1, "Season.1.1080p.7z", 400_000_000, 0, com.tmplayer.data.ArchiveKind.SevenZip, locked = true),
+                        com.tmplayer.data.ArchiveFile(1, 0, 0, "Collection.2160p.rar", 3_500_000_000, 0, com.tmplayer.data.ArchiveKind.Rar),
                     ),
                     noVideos = true,
                     onExplain = {},

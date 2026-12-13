@@ -555,6 +555,53 @@ summary {
   text-decoration: none;
 }
 
+/* The More menu: a native <details> so it works without scripting. A card under the pill from 1081px
+   (where the pages sit in the bar), the rows run on inside the folded menu card under that. */
+.nav-more { position: relative; margin: 0; }
+.nav-more > summary {
+  display: inline-flex;
+  text-transform: none;
+  letter-spacing: normal;
+  line-height: inherit;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 16px;
+  border-radius: var(--shape-full);
+  color: var(--on-surface-variant);
+  font-size: 1.02rem;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  list-style: none;
+  transition: background-color 0.2s var(--ease-standard), color 0.2s var(--ease-standard);
+}
+.nav-more > summary::-webkit-details-marker { display: none; }
+.nav-more > summary:hover, .nav-more[open] > summary { color: var(--on-surface); background: var(--surface-container); }
+.nav-more > summary .faq-chevron { color: currentColor; width: 16px; height: 16px; transition: transform 0.2s var(--ease-standard); }
+.nav-more[open] > summary .faq-chevron { transform: rotate(180deg); }
+.nav-more > summary:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.nav-more-panel {
+  position: absolute;
+  inset-block-start: calc(100% + 8px);
+  inset-inline-end: 0;
+  z-index: 30;
+  display: grid;
+  gap: 2px;
+  min-width: 220px;
+  padding: 8px;
+  border: 1px solid var(--outline-variant);
+  border-radius: var(--shape-l);
+  background: var(--surface);
+  box-shadow: none;
+}
+.nav-more-panel a { display: flex; align-items: center; gap: 10px; border-radius: var(--shape-m, 12px); }
+.nav-more-panel .nav-ico { display: inline-grid; place-items: center; width: 20px; height: 20px; }
+.nav-more-panel .nav-ico svg { width: 20px; height: 20px; }
+@media (max-width: 1080px) {
+  .nav-more > summary { width: 100%; }
+  .nav-more-panel { position: static; min-width: 0; padding: 0 0 0 12px; border: 0; background: transparent; }
+}
+
 /* ---------- The Download button ----------
 
    A filled pill at the start of the controls, the same height as the round buttons beside it so
@@ -1001,7 +1048,7 @@ p.muted a { text-decoration: underline; text-underline-offset: 2px; }
   background: var(--surface-container-low);
   border: 1px solid var(--outline-variant);
   border-radius: var(--shape-xl);
-  padding: clamp(22px, 3.5vw, 38px);
+  padding: clamp(20px, 3vw, 28px);
 }
 
 .release-head {
@@ -1060,7 +1107,7 @@ p.muted a { text-decoration: underline; text-underline-offset: 2px; }
   background: var(--surface-container);
   border: 1px solid var(--outline-variant);
   border-radius: var(--shape-l);
-  padding: 20px 22px;
+  padding: 16px 18px;
   transition: background-color 0.2s var(--ease-standard), border-color 0.2s var(--ease-standard);
 }
 .abi:hover { background: var(--surface-container-high); border-color: var(--outline); }
@@ -1207,7 +1254,7 @@ summary:hover { color: var(--on-surface); }
 /* A skeleton waits on a script; without one it would shimmer for ever. */
 html:not(.js) .js-only { display: none; }
 
-.release-strip { padding: clamp(18px, 2.6vw, 26px) clamp(22px, 3.5vw, 32px); }
+.release-strip { padding: clamp(16px, 2.4vw, 22px) clamp(20px, 3vw, 28px); }
 .release-strip .release-head { padding-bottom: 0; }
 
 .platforms { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; margin-top: 20px; }
@@ -1217,7 +1264,7 @@ html:not(.js) .js-only { display: none; }
   background: var(--surface-container-lowest);
   border: 1px solid var(--outline-variant);
   border-radius: var(--shape-xl);
-  padding: clamp(16px, 3.5vw, 34px);
+  padding: clamp(16px, 3vw, 28px);
   scroll-margin-top: 96px;
   min-width: 0;
 }
@@ -1225,6 +1272,16 @@ html:not(.js) .js-only { display: none; }
 
 .platform-head { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
 .platform-title { min-width: 0; flex: 1 1 14rem; }
+/* Samsung and LG's own marks, the brand itself rather than a generic tone: larger, squircled and
+   on the end side, so each card reads at a glance which TV it is for (user, 2026-11-01). */
+#samsung-tv .platform-head, #lg-tv .platform-head { flex-direction: row-reverse; justify-content: flex-end; align-items: center; }
+/* The brand's own wordmark, not a tone-coloured badge: a flat logo reads oddly boxed into a
+   circle (user, 2026-11-01, "only show icon remove the bg card"). Sized individually since
+   Samsung's mark is a thin wide wordmark and LG's a squarer lockup; a shared box made one of
+   them too small. */
+#samsung-tv .panel-icon, #lg-tv .panel-icon { width: auto; height: auto; min-height: 0; background: none; border-radius: 0; }
+#samsung-tv .panel-icon svg { width: 118px; height: auto; }
+#lg-tv .panel-icon svg { width: 64px; height: auto; }
 .platform-title h3 {
   margin: 0;
   font-size: 1.4rem;
@@ -1322,15 +1379,20 @@ html:not(.js) .js-only { display: none; }
   font-size: 0.95rem;
 }
 
-.later {
+/* The web app (a beta) under the device cards on the download page: no file to pick, just a link,
+   but it is a real way to run TMPlayer like the cards above it, so it gets the same card: a
+   border and a ground, not bare text (card audit, 2026-11-01). */
+.web-app {
   margin-top: 20px;
-  padding: 18px 22px;
-  border: 1px dashed var(--outline);
-  border-radius: var(--shape-l);
-  color: var(--on-surface-variant);
+  background: var(--surface-container-lowest);
+  border: 1px solid var(--outline-variant);
+  border-radius: var(--shape-xl);
+  padding: clamp(16px, 3vw, 28px);
 }
-.later p { margin: 0; font-size: 0.95rem; }
-.later strong { color: var(--on-surface); font-weight: 600; }
+.web-app .platform-head { margin-bottom: 12px; }
+.web-app .platform-title h3 { margin: 0; }
+.web-app p { color: var(--on-surface-variant); font-size: 0.95rem; }
+.web-app .web-app-go { margin-top: 14px; }
 
 /* ---------- Key table ----------
 
@@ -1693,8 +1755,8 @@ kbd {
   counter-increment: step;
   display: grid;
   grid-template-columns: 56px minmax(0, 1fr);
-  gap: 0 24px;
-  padding: clamp(22px, 3vw, 34px);
+  gap: 0 20px;
+  padding: clamp(20px, 3vw, 28px);
   background: var(--surface-container-low);
   border-radius: var(--shape-xl);
   border: 1px solid var(--outline-variant);
@@ -1771,7 +1833,7 @@ kbd {
 }
 
 .panel {
-  padding: clamp(26px, 3.5vw, 38px);
+  padding: clamp(20px, 3vw, 28px);
   background: var(--surface-container-low);
   border: 1px solid var(--outline-variant);
   border-radius: var(--shape-xl);
@@ -1933,7 +1995,7 @@ kbd {
 .contact {
   position: relative;
   border-radius: var(--shape-xl);
-  padding: clamp(26px, 4vw, 52px);
+  padding: clamp(20px, 3vw, 28px);
   background: var(--surface-container-low);
   border: 1px solid var(--outline-variant);
   overflow: hidden;
@@ -2086,7 +2148,7 @@ kbd {
 }
 .policy-wrap section {
   margin: 0 0 16px;
-  padding: clamp(24px, 3.5vw, 36px);
+  padding: clamp(20px, 3vw, 28px);
   background: var(--surface-container-low);
   border: 1px solid var(--outline-variant);
   border-radius: var(--shape-xl);
@@ -2097,11 +2159,59 @@ kbd {
 .policy-wrap ul { margin: 14px 0; padding-left: 22px; }
 .policy-wrap li + li { margin-top: 10px; }
 
+/* A card's icon as a squircle beside its text, big enough to read as the card's own picture
+   rather than a small badge: the support page's Chip in card and GiveBand's talk card both use
+   it (user, 2026-11-01, "squircle full icons shown on the left side of the card... looks
+   premium"). On a phone there is no room beside the text, so it becomes a cover banner across the
+   card's own top instead, bled to its edges and corners like an image would be. */
+.cover-icon-row { display: flex; align-items: flex-start; gap: 24px; width: 100%; text-align: start; }
+.cover-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 88px;
+  height: 88px;
+  border-radius: 28%;
+}
+.cover-icon svg { width: 38px; height: 38px; }
+.cover-icon-body { min-width: 0; }
+/* The hand holding a heart, inline between "Support" and "TMPlayer" in the support page's title,
+   tipped a little so it reads as a gesture. It is sized in em, so it follows the title's size. */
+.support-mark {
+  display: inline-grid;
+  place-items: center;
+  width: 0.95em;
+  height: 0.95em;
+  margin-inline: 0.06em;
+  border-radius: 28%;
+  vertical-align: 0.07em;
+  transform: rotate(-8deg);
+}
+.support-mark svg { width: 0.5em; height: 0.5em; }
+@media (max-width: 639px) {
+  .cover-icon-row { flex-direction: column; gap: 0; }
+  .cover-icon { width: 100%; height: 132px; border-radius: 0; }
+  .cover-icon svg { width: 46px; height: 46px; }
+}
+/* The two cards' own padding, bled past on a phone so the cover reaches the card's edges and
+   corners: .policy-wrap section's and .lcard's clamp(20px, 3vw, 28px) both resolve to 20px under
+   640px, where 3vw never reaches it. */
+@media (max-width: 639px) {
+  /* width: auto plus stretch, so the negative margins widen the cover to the card's edges instead
+     of only shifting a 100% wide box to the start side. */
+  .policy-wrap .cover-icon, .lcard-talk .cover-icon { width: auto; align-self: stretch; }
+  .policy-wrap .cover-icon { margin: -20px -20px 20px; border-radius: var(--shape-xl) var(--shape-xl) 0 0; }
+  .lcard-talk .cover-icon { margin: -20px -20px 20px; border-radius: var(--shape-xxl) var(--shape-xxl) 0 0; }
+  .lcard-talk .lcard-text { justify-self: stretch; }
+}
+
 /* The 404 page: one centred column, the code large enough to read as the answer, and the
    groups 16 to 32 px apart rather than a policy page's long-form spacing. */
 .notfound { padding: clamp(40px, 7vw, 72px) 0 clamp(48px, 7vw, 80px); text-align: center; }
 .notfound .policy-wrap { max-width: 640px; }
-.notfound-code { font-size: 1.25rem; padding: 12px 28px; letter-spacing: 0.16em; margin-bottom: 20px; }
+.notfound-code { font-size: 1rem; padding: 8px 20px; letter-spacing: 0.16em; margin-bottom: 16px; }
+.notfound-art { margin: 0 auto 12px; }
+@media (max-width: 520px) { .notfound .notfound-art { width: 112px; height: 112px; } }
 .notfound .policy-wrap > h1 { margin-bottom: 12px; font-size: clamp(2.4rem, 7vw, 4rem); }
 .notfound .policy-lede { margin: 0 auto; max-width: 46ch; text-wrap: balance; }
 .notfound .page-actions { justify-content: center; margin: 28px 0 32px; }
@@ -2138,13 +2248,14 @@ kbd {
 .footer-brand:hover { text-decoration: none; color: var(--on-surface); }
 .footer-brand svg { width: 32px; height: 32px; flex: none; }
 .footer-tagline { margin: 12px 0 18px; max-width: 34ch; font-size: 0.92rem; line-height: 1.55; }
-.footer-social { display: flex; gap: 8px; }
+.footer-social { display: flex; flex-wrap: wrap; gap: 8px; }
 .footer-icon {
   display: grid;
   place-items: center;
   width: 40px;
   height: 40px;
   border-radius: var(--shape-full);
+  flex-shrink: 0;
   background: var(--surface-container);
   color: var(--on-surface-variant);
   transition: background-color 0.2s var(--ease-standard), color 0.2s var(--ease-standard), transform 0.2s var(--ease-standard);
@@ -2152,6 +2263,24 @@ kbd {
 .footer-icon:hover { background: var(--surface-container-high); color: var(--on-surface); text-decoration: none; }
 
 .footer-icon svg { width: 18px; height: 18px; }
+/* The support link under the profiles: a quiet pill, the heart in the quaternary accent. */
+.footer-support {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  margin-top: 12px;
+  padding: 8px 14px;
+  border: 1px solid var(--outline-variant);
+  border-radius: 20px;
+  color: var(--on-surface);
+  font-size: 0.88rem;
+  font-weight: 500;
+  line-height: 1.25;
+  max-width: 100%;
+}
+.footer-support:hover { background: var(--surface-container); color: var(--on-surface); text-decoration: none; }
+.footer-support svg { flex: none; width: 18px; height: 18px; color: var(--quaternary); }
 
 .footer-cols { display: grid; gap: 32px 24px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 @media (min-width: 700px) { .footer-cols { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
@@ -2159,21 +2288,6 @@ kbd {
 .footer-cols ul { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
 .footer-cols a { color: var(--on-surface-variant); font-size: 0.9rem; line-height: 1.4; transition: color 0.2s var(--ease-standard); }
 .footer-cols a:hover { color: var(--on-surface); text-decoration: none; }
-/* Buy Me a Coffee keeps its own yellow and cup, the larger of the two support links. */
-.footer-cols a.footer-bmc {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  padding: 6px 12px;
-  border-radius: var(--shape-full);
-  background: var(--bmc-yellow);
-  color: var(--bmc-ink);
-  font-weight: 600;
-  font-size: 0.86rem;
-  white-space: nowrap;
-}
-.footer-cols a.footer-bmc:hover { color: var(--bmc-ink); }
-.footer-bmc img { flex: none; width: 10px; height: 14px; }
 
 .footer-bottom {
   display: flex;
@@ -2189,6 +2303,8 @@ kbd {
 .footer-policy { display: flex; flex-wrap: wrap; gap: 6px 18px; }
 .footer-policy a { color: var(--on-surface-variant); font-size: 0.82rem; }
 .footer-policy a:hover { color: var(--on-surface); text-decoration: none; }
+.footer-policy a.footer-sibling { display: inline-flex; align-items: center; gap: 5px; }
+.footer-sibling svg { flex: none; }
 
 /* Two links the bar does not have room for on a desktop, and the menu does. Hiding a page
    behind a button is worse than four names being the sensible limit of a header row. */
@@ -2706,7 +2822,7 @@ a.card:active,
   display: flex;
   flex-direction: column;
   gap: 12px;
-  padding: clamp(24px, 3vw, 32px);
+  padding: clamp(20px, 2.6vw, 28px);
   border: 1px solid var(--outline-variant);
   border-radius: var(--shape-xl);
   background: var(--surface-container-lowest);
@@ -2774,7 +2890,7 @@ a.card:hover { text-decoration: none; color: var(--on-surface); border-color: va
    card and are simply absent when GitHub does not answer. */
 
 .support {
-  padding: clamp(32px, 4.5vw, 56px);
+  padding: clamp(20px, 3vw, 28px);
   border: 1px solid var(--outline-variant);
   border-radius: var(--shape-xxl);
   background: var(--surface-container-lowest);
@@ -2794,7 +2910,7 @@ a.card:hover { text-decoration: none; color: var(--on-surface); border-color: va
 @media (min-width: 640px) {
   .support-actions { grid-template-columns: repeat(auto-fit, minmax(0, 1fr)); }
 }
-.support-actions .btn { justify-content: center; }
+.support-actions .btn { justify-content: center; padding-inline: 16px; white-space: nowrap; }
 .support-stats {
   display: flex;
   flex-wrap: wrap;
@@ -2894,14 +3010,15 @@ a.card:hover { text-decoration: none; color: var(--on-surface); border-color: va
 /* The line about ads behind an info button beside the heading (SponsorOffer.astro). A native
    details: the button sits on the heading's line, and the line opens under both of them. */
 .support-head { margin: 0 0 10px; }
-.support-more .support-head h3 { display: inline; margin: 0; vertical-align: middle; }
-.support-why { display: inline; margin: 0; }
+/* The heading and its info button on one row, the button always at the heading's end. */
+.support-head { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; }
+.support-more .support-head :is(h2, h3) { display: block; margin: 0; }
+.support-why { display: block; margin: 0; }
 .support-why > summary {
   display: inline-grid;
   place-items: center;
   width: 36px;
   height: 36px;
-  margin-inline-start: 4px;
   padding: 0;
   border-radius: var(--shape-full);
   color: var(--on-surface-variant);
@@ -2916,39 +3033,45 @@ a.card:hover { text-decoration: none; color: var(--on-surface); border-color: va
 .support-why > summary svg { width: 20px; height: 20px; }
 .support-why > summary:hover,
 .support-why[open] > summary { background: var(--surface-container-high); color: var(--on-surface); }
-.support-why > p { display: block; margin: 10px auto 0; }
+/* The line about ads opens as a small popover under the heading, over what follows, so the card
+   keeps its height: anchored to the heading's whole row, which keeps it on screen at any width. */
+.support-head { position: relative; }
+/* Open, the row comes to the front of the card, and a card that clips its corners lets the
+   popover hang over its edge. */
+.support-head:has(.support-why[open]) { z-index: 5; }
+.lcard:has(.support-why[open]) { overflow: visible; }
+/* Doubled class: outranks the cards' own paragraph colour and opacity (.lcard p). */
+.support-why.support-why > p {
+  position: absolute;
+  z-index: 30;
+  top: calc(100% + 6px);
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(320px, calc(100vw - 32px));
+  max-width: none;
+  margin: 0;
+  opacity: 1;
+  padding: 12px 14px;
+  border: 1px solid var(--outline-variant);
+  border-radius: var(--shape-m);
+  background: var(--surface-container-lowest);
+  color: var(--on-surface);
+  font-size: 0.9375rem;
+  font-weight: 400;
+  line-height: 1.5;
+  text-align: start;
+}
 .support-more .support-stats a { color: var(--on-surface-variant); }
 .support-more .support-stats a:hover { color: var(--on-surface); }
 /* Two buttons, not three: kept to the width of two so they do not stretch across the card. */
 .support-give { max-width: 520px; }
 /* The same offer on a page with no star card of its own: a slim card at the end of the last band,
    so the rule above it has nothing to separate and goes. */
-.support-slim { margin-top: clamp(28px, 3.6vw, 40px); padding: clamp(24px, 3.4vw, 40px); }
+.support-slim { margin-top: clamp(28px, 3.6vw, 40px); padding: clamp(20px, 3vw, 28px); }
 .support-more-solo { margin-top: 0; padding-top: 0; border-top: 0; }
 .support-more-solo .support-actions { margin-bottom: 0; }
-/* The support links again as QR codes, for paying from a phone while reading on a computer.
-   Black on a white plate in both themes, which is what a camera reads best. */
-.support-codes { display: none; }
-@media (min-width: 900px) {
-  .support-codes {
-    display: flex;
-    justify-content: center;
-    gap: 48px;
-    margin: 0 auto clamp(8px, 1.4vw, 16px);
-  }
-  .support-codes figure { margin: 0; }
-  .support-codes .support-qr {
-    display: block;
-    margin: 0 auto 8px;
-    padding: 10px;
-    border-radius: var(--shape-m);
-    background: #fff;
-    box-shadow: 0 0 0 1px var(--outline-variant);
-  }
-  .support-codes figcaption { color: var(--on-surface-variant); font-size: 0.9rem; }
-  .support-codes { align-items: flex-end; }
-  .support-codes .qr-minor .support-qr { width: 104px; height: 104px; padding: 8px; }
-}
+/* A card's last row adds nothing under itself, so its bottom padding matches its sides. */
+.support-coffee:last-child, .support-actions:last-child, .platform > :last-child, .web-app > :last-child { margin-bottom: 0; }
 
 
 /* ---------- Changelog ----------
@@ -2964,7 +3087,7 @@ a.card:hover { text-decoration: none; color: var(--on-surface); border-color: va
 
 .changelog-entry {
   min-width: 0;
-  padding: clamp(24px, 3.4vw, 36px);
+  padding: clamp(20px, 3vw, 28px);
   background: var(--surface-container-lowest);
   border: 1px solid var(--outline-variant);
   border-radius: var(--shape-xl);
@@ -3112,12 +3235,12 @@ a.card:hover { text-decoration: none; color: var(--on-surface); border-color: va
 
 
 /* Fonts. Poppins is served from this domain as a Latin subset, so it covers English, Spanish,
-   Portuguese, French, German, Italian and Indonesian. Turkish, Vietnamese and the Cyrillic
-   languages would mix two fonts inside one word, so they skip it. The other scripts get the
+   Portuguese, French, German, Italian and Indonesian. Turkish, Vietnamese, Polish, Czech and the
+   Cyrillic languages (the subset lacks their letters, 2026-11-11) would mix two fonts inside one word, so they skip it. The other scripts get the
    faces every system already has for them: Noto on Android and Linux, the system's own faces on
    Windows and Apple devices. Nothing extra is downloaded. Headings set a tight negative tracking
    for Poppins, which breaks Arabic joining and crowds the other scripts, so those reset it. */
-:root:lang(tr), :root:lang(vi), :root:lang(ru), :root:lang(uk) {
+:root:lang(tr), :root:lang(vi), :root:lang(ru), :root:lang(uk), :root:lang(pl), :root:lang(cs) {
   --sans: "Noto Sans", Roboto, "Segoe UI", "Helvetica Neue", system-ui, Arial, sans-serif;
 }
 :root:lang(ar) {
@@ -3171,6 +3294,8 @@ a[lang="ar"] { font-family: "Noto Sans Arabic", "Segoe UI", Tahoma, sans-serif; 
 .lang-list .lang-name { color: var(--on-surface); font-weight: 600; font-size: 1.04rem; }
 .lang-list .muted { font-size: 0.9rem; }
 .lang-list code { font-size: 0.8rem; opacity: 0.75; }
+.lang-flag { font-size: 1.15em; line-height: 1; }
+.lang-picker-menu a .lang-flag { margin-inline-end: 8px; }
 /* The skip link waits off the start edge. Parked at left: -9999px on a right to left page it would
    sit past the far end of the line, which is overflow the page can scroll to, so it moves right. */
 [dir="rtl"] .skip { left: auto; right: -9999px; border-radius: 0 0 0 var(--shape-l); }
@@ -3236,6 +3361,13 @@ a[lang="ar"] { font-family: "Noto Sans Arabic", "Segoe UI", Tahoma, sans-serif; 
 
 /* The download page note on Android developer registration, under the phone files. */
 .platform-note { margin: 14px 0 0; font-size: 0.88rem; line-height: 1.6; color: var(--on-surface-variant); max-width: 62ch; }
+
+/* Samsung/LG: the browser is the one real action in the card, so it gets its own button rather
+   than being one more sentence next to the package's; the package stays, one step quieter, under
+   its own small caption instead of a second paragraph repeating why it exists. */
+.platform-go { margin: 14px 0 0; }
+.abi-list-label { margin: 22px 0 0; padding-top: 18px; border-top: 1px solid var(--outline-variant); font-size: 0.8rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--on-surface-variant); }
+.abi-list-label + .abi-list { margin-top: 10px; }
 
 /* ---------- A closer look: marked screenshots ----------
 
@@ -3509,6 +3641,62 @@ button.btn { font: inherit; font-weight: 600; font-size: 0.98rem; cursor: pointe
 .btn-bmc-lg { min-height: 64px; padding: 16px 36px; gap: 14px; font-size: 1.16rem; }
 .btn-bmc-lg .bmc-cup { width: 20px; height: 28px; }
 
+/* Pay by UPI, under the coffee button: Google Pay's mark on white, as Google's own pay buttons
+   have it (user, 2026-11-01). White in both themes, as the mark's own artwork is drawn for white;
+   the border carries the edge in light mode, where the page is white too. */
+.btn-upi {
+  background: #ffffff;
+  color: #1f2430;
+  border-color: rgba(15, 20, 30, 0.14);
+  justify-content: center;
+}
+.btn-upi:hover { background: #ffffff; color: #1f2430; border-color: rgba(15, 20, 30, 0.28); }
+.btn-upi .upi-mark { flex: none; width: 24px; height: 24px; }
+.btn-upi-lg { min-height: 64px; padding: 16px 36px; gap: 14px; font-size: 1.16rem; }
+.btn-upi-lg .upi-mark { width: 30px; height: 30px; }
+
+/* The UPI box over the site (UpiDialog.astro): the QR, the ID to copy, and the button that opens
+   a UPI app where there is one. It follows the theme like the rest of the site; only the QR sits
+   on white (a code needs a light quiet zone to scan) and the Google Pay mark on its white disc. */
+.upi-dialog {
+  width: min(340px, calc(100% - 24px));
+  padding: 0;
+  border: 1px solid var(--outline-variant);
+  border-radius: var(--shape-xl);
+  background: var(--surface-container-high, var(--surface-container));
+  color: var(--on-surface);
+}
+.upi-dialog::backdrop { background: rgba(10, 12, 18, 0.6); }
+.upi-box { position: relative; display: grid; gap: 10px; padding: 16px; text-align: center; }
+.upi-head { display: flex; align-items: center; gap: 10px; padding-inline-end: 36px; text-align: start; }
+.upi-dialog-mark {
+  flex: none; width: 40px; height: 40px; display: block;
+  padding: 3px; border-radius: var(--shape-full); background: #ffffff;
+  box-shadow: 0 0 0 1px rgba(15, 20, 30, 0.12);
+}
+.upi-box h2 { margin: 0; font-size: 1.1rem; font-weight: 600; color: var(--on-surface); }
+.upi-note { margin: 0; color: var(--on-surface-variant); font-size: 0.88rem; line-height: 1.4; text-align: start; }
+.upi-open { display: flex; width: 100%; justify-content: center; min-height: 44px; }
+.upi-open[hidden] { display: none; }
+.upi-qr {
+  width: 176px; height: 176px; margin: 0 auto; display: block;
+  padding: 8px; border: 1px solid var(--outline-variant); border-radius: var(--shape-l);
+  background: #ffffff;
+}
+.upi-scan { margin: 0; color: var(--on-surface-variant); font-size: 0.82rem; line-height: 1.4; }
+.upi-id { display: grid; justify-items: center; gap: 6px; padding: 10px; border-radius: var(--shape-m, 12px); background: var(--surface-container); text-align: start; }
+.upi-id-label { display: none; }
+.upi-id code { min-width: 0; white-space: nowrap; color: var(--on-surface); font-size: 0.9rem; font-weight: 600; word-break: break-all; }
+.upi-id .btn { min-height: 36px; padding: 6px 12px; font-size: 0.86rem; }
+.upi-close {
+  position: absolute; top: 8px; inset-inline-end: 8px;
+  display: flex; align-items: center; justify-content: center;
+  width: 36px; height: 36px; border: 0; border-radius: var(--shape-full);
+  background: transparent; color: var(--on-surface-variant); cursor: pointer;
+}
+.upi-close:hover { background: var(--surface-container); color: var(--on-surface); }
+.upi-close svg { width: 18px; height: 18px; }
+
 .support-alt {
   display: inline-flex;
   align-items: center;
@@ -3531,11 +3719,25 @@ button.btn { font: inherit; font-weight: 600; font-size: 0.98rem; cursor: pointe
   gap: 12px;
   margin: clamp(24px, 3vw, 32px) auto clamp(20px, 2.6vw, 28px);
 }
-.support-coffee .btn-bmc { width: min(100%, 380px); }
+.support-coffee .btn { width: min(100%, 380px); justify-content: center; }
 .support-more-solo .support-coffee { margin-bottom: 0; }
 /* The support page is left-aligned prose. */
-.support-coffee-start { align-items: flex-start; margin-inline: 0; }
-.support-coffee-start .support-alt { margin-inline-start: -12px; }
+/* On the support page the buttons sit in two equal columns that start at the text's edge, so the
+   coffee, UPI and star buttons share one width and one left line in every card. The sponsor link
+   takes its own row under them, flush with the text. */
+.support-coffee-start {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: stretch;
+  justify-items: stretch;
+  gap: 12px;
+  margin: 24px 0 8px;
+}
+.support-coffee-start .btn { width: 100%; padding-inline: 16px; white-space: normal; text-align: center; }
+.support-coffee-start .support-alt { grid-column: 1 / -1; justify-self: start; margin-inline-start: -12px; }
+@media (max-width: 639px) {
+  .support-coffee-start { grid-template-columns: minmax(0, 1fr); }
+}
 
 /* The Buy Me a Coffee page over the site (CoffeeDialog.astro): their widget page in a frame the
    size their widget script gives it, 420 px wide and nearly the window's height, full screen on a
@@ -3590,36 +3792,23 @@ button.btn { font: inherit; font-weight: 600; font-size: 0.98rem; cursor: pointe
   .bmc-dialog[open] { animation: none; }
 }
 
-/* The yellow tile the cup stands on, in the floating card. */
-.bmc-tile {
-  flex: none;
-  display: grid;
-  place-items: center;
-  width: 36px;
-  height: 36px;
-  border-radius: var(--shape-full);
-  background: var(--bmc-yellow);
-  transition: transform 0.3s var(--ease-emphasised);
-}
-.bmc-tile img { width: 14px; height: 20px; }
-.bmc-float .bmc-tile { width: 42px; height: 42px; }
-.bmc-float .bmc-tile img { width: 16px; height: 23px; }
-
-/* The floating card. Above the page and the download bar, under the back to top button. */
+/* The floating support card: the question and the x on top, the two ways to chip in under it
+   (UPI and Buy Me a Coffee, each in its own brand colours). Above the page and the download bar,
+   under the back to top button. One radius family: the card is --shape-xl, the buttons --shape-l. */
 .bmc-float {
   position: fixed;
   inset-inline-start: clamp(12px, 2.5vw, 32px);
   bottom: clamp(16px, 3vw, 32px);
   z-index: 38;
-  display: flex;
-  align-items: center;
+  display: grid;
+  gap: 12px;
   /* Clear of the back to top button on the other side. */
-  max-width: calc(100% - 96px);
+  width: min(340px, calc(100% - 96px));
+  padding: 14px;
   border: 1px solid var(--outline-variant);
-  border-radius: var(--shape-full);
+  border-radius: var(--shape-xl);
   background: var(--surface-container-low);
   color: var(--on-surface);
-  
   opacity: 0;
   visibility: hidden;
   transform: translate3d(0, 18px, 0);
@@ -3632,45 +3821,18 @@ button.btn { font: inherit; font-weight: 600; font-size: 0.98rem; cursor: pointe
 .bmc-float[hidden] { display: none; }
 .bmc-float.is-on:not(.is-away) { opacity: 1; visibility: visible; transform: none; transition-delay: 0s; }
 .bmc-float:hover { border-color: var(--outline); }
-.bmc-float-link {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
-  min-height: 56px;
-  padding: 8px;
-  padding-inline-end: 4px;
-  border-radius: inherit;
-  color: inherit;
-  text-decoration: none;
-}
-.bmc-float-link:hover { text-decoration: none; }
-
-.bmc-float-text { display: grid; min-width: 0; }
-/* On a phone the question is read out but not shown, so the link's name is the same everywhere. */
-.bmc-float-title {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  margin: -1px;
-  overflow: hidden;
-  clip: rect(0 0 0 0);
-  white-space: nowrap;
-}
-.bmc-float-line {
-  overflow: hidden;
-  font-size: 1rem;
-  font-weight: 600;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
+.bmc-float-head { display: flex; align-items: flex-start; gap: 8px; }
+.bmc-float-text { display: grid; gap: 2px; min-width: 0; flex: 1; padding-inline-start: 2px; padding-top: 2px; }
+.bmc-float-title { margin: 0; font-size: 1.05rem; font-weight: 600; line-height: 1.3; color: var(--on-surface); }
+.bmc-float-line { margin: 0; font-size: 0.88rem; font-weight: 500; line-height: 1.4; color: var(--on-surface-variant); }
 .bmc-float-close {
   flex: none;
   display: inline-grid;
   place-items: center;
   width: 40px;
   height: 40px;
-  margin-inline-end: 4px;
+  margin-block: -8px;
+  margin-inline-end: -8px;
   padding: 0;
   border: 0;
   border-radius: var(--shape-full);
@@ -3678,33 +3840,37 @@ button.btn { font: inherit; font-weight: 600; font-size: 0.98rem; cursor: pointe
   color: var(--on-surface-variant);
   cursor: pointer;
 }
-.bmc-float-close svg { width: 18px; height: 18px; }
+.bmc-float-close svg { width: 16px; height: 16px; }
 .bmc-float-close:hover { background: var(--surface-container-high); color: var(--on-surface); }
+.bmc-float-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.bmc-float.is-single .bmc-float-actions { grid-template-columns: 1fr; }
+.bmc-float [data-upi][hidden] { display: none; }
+.bmc-float-actions .btn {
+  min-height: 44px;
+  padding: 8px 10px;
+  gap: 8px;
+  border-radius: var(--shape-l);
+  font-size: 0.9rem;
+  white-space: nowrap;
+}
+.bmc-float-actions .btn span { overflow: hidden; text-overflow: ellipsis; }
+.bmc-float-actions .btn-upi .upi-mark { width: 22px; height: 22px; }
+.bmc-float-actions .btn:active { transform: scale(0.98); }
 /* Above the download bar while it shows, as the back to top button does. */
 @media (max-width: 699px) {
   .get-bar-on .bmc-float { bottom: calc(76px + env(safe-area-inset-bottom, 0px)); }
 }
-
-/* From a small tablet up: a card, with the question over the brand's words. */
-@media (min-width: 640px) {
-  .bmc-float { border-radius: var(--shape-xl); max-width: 440px; }
-  .bmc-float-link { gap: 16px; padding: 14px 16px; padding-inline-end: 6px; }
-  .bmc-float .bmc-tile { width: 56px; height: 56px; border-radius: var(--shape-l); }
-  .bmc-float .bmc-tile img { width: 21px; height: 30px; }
-  .bmc-float-title { position: static; display: block; width: auto; height: auto; margin: 0; clip: auto; overflow: hidden; font-size: 1.05rem; font-weight: 600; line-height: 1.35; white-space: nowrap; text-overflow: ellipsis; }
-  .bmc-float-line { color: var(--on-surface-variant); font-size: 0.95rem; font-weight: 500; line-height: 1.35; }
-  .bmc-float-close { align-self: flex-start; width: 36px; height: 36px; margin: 8px; margin-inline-start: 0; }
-  .bmc-float-close svg { width: 16px; height: 16px; }
+/* Narrow phones: the buttons stack so a long translation still fits. */
+@media (max-width: 460px) {
+  .bmc-float-actions { grid-template-columns: 1fr; }
 }
 @media (prefers-reduced-motion: reduce) {
   .bmc-float { transform: none; transition: opacity 0.2s linear, visibility 0s linear 0.2s; }
-  .bmc-tile { transition: none; }
-  .bmc-float-link:hover .bmc-tile { transform: none; }
+  .bmc-float-actions .btn:active { transform: none; }
 }
 @media (hover: none) {
   .btn-bmc:hover { box-shadow: none; }
   .bmc-float:hover { border-color: var(--outline-variant); }
-  .bmc-float-link:hover .bmc-tile { transform: none; }
   .support-alt:hover { background: transparent; color: var(--on-surface-variant); }
 }
 
@@ -3734,7 +3900,7 @@ button.btn { font: inherit; font-weight: 600; font-size: 0.98rem; cursor: pointe
   border-radius: var(--shape-xxl);
   text-align: center;
 }
-.lcard::after { content: ""; position: absolute; inset: 0; pointer-events: none; background: radial-gradient(600px 300px at 100% 0%, rgba(255, 255, 255, 0.16), transparent 65%); }
+.lcard::after { content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; background: radial-gradient(600px 300px at 100% 0%, rgba(255, 255, 255, 0.16), transparent 65%); }
 .lcard > * { position: relative; z-index: 1; }
 .lcard-star { background: var(--primary); color: var(--on-primary); }
 .lcard-give { background: var(--bmc-ink, #0d0c22); color: #ffffff; }
@@ -3768,8 +3934,6 @@ button.btn { font: inherit; font-weight: 600; font-size: 0.98rem; cursor: pointe
 .lcard-give .support-coffee { margin: 4px 0 0; }
 .lcard-give .support-alt { color: rgba(255, 255, 255, 0.78); }
 .lcard-give .support-alt:hover { background: rgba(255, 255, 255, 0.1); color: #ffffff; }
-.lcard-give .support-codes { margin: 8px 0 0; }
-.lcard-give .support-codes figcaption { color: rgba(255, 255, 255, 0.75); }
 @media (min-width: 900px) {
   .lcard { grid-template-columns: minmax(0, 1fr) auto; justify-items: start; gap: 2px 40px; padding: 24px 32px; text-align: start; }
   .lcard-text { justify-items: start; }
@@ -3778,8 +3942,12 @@ button.btn { font: inherit; font-weight: 600; font-size: 0.98rem; cursor: pointe
   .lcard-give > .support-more > :is(h2, h3, .support-head) { grid-column: 1; grid-row: 1; align-self: end; margin: 0 0 6px; }
   .lcard-give > .support-more > p { grid-column: 1; grid-row: 2; align-self: start; }
   .lcard-give .support-coffee { grid-column: 2; grid-row: 1 / span 2; margin: 0; }
-  .lcard-give .support-codes { grid-column: 1 / -1; grid-row: 3; justify-self: center; }
-  .lcard-talk .support-links { margin: 0; justify-content: flex-end; max-width: 360px; }
+  /* The talk card is one column: icon and heading up top, its links in a row under them. */
+  .lcard-talk { grid-template-columns: 1fr; }
+}
+.lcard-talk .support-links { max-width: none; margin: 4px 0 0 -12px; justify-content: flex-start; }
+@media (max-width: 639px) {
+  .lcard-talk .support-links { flex-direction: column; align-items: flex-start; }
 }
 
 /* ==== Home page sections (2026-10-20 revamp) ==== */
@@ -3914,8 +4082,8 @@ body:has(.hstage) .bg-blob { animation: none; }
 .runs-group {
   display: flex;
   align-items: center;
-  gap: 0 18px;
-  padding-inline: 22px;
+  gap: 0 10px;
+  padding-inline: 16px;
 }
 .runs-group + .runs-group { border-inline-start: 1px solid var(--outline-variant); }
 .runs-icon { display: grid; place-items: center; color: var(--on-surface-variant); opacity: 0.8; }
@@ -4084,80 +4252,112 @@ body:has(.hstage) .bg-blob { animation: none; }
   .trust-panel { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: center; }
 }
 
-/* ---------- Set up in three steps: a timeline ----------
+/* ---------- Set up in three steps: three cards ----------
 
-   A numbered dot per step on one line that draws itself once as the steps come in: down the
-   start edge on a phone, across the top from 1080 px. */
+   One card per step, all the same height: its picture on a flat colour (a toy clay picture or the
+   QR sign-in screen), the step's number on the picture, then the words, with the action pinned to
+   the foot so the three links line up. One column under 900 px, three from there. */
 .htimeline {
-  counter-reset: tl;
   list-style: none;
   margin: 0;
   padding: 0;
-  position: relative;
   display: grid;
-  gap: 32px;
+  gap: 20px;
 }
-.htimeline::before {
-  content: "";
-  position: absolute;
-  inset-inline-start: 21px;
-  top: 22px;
-  bottom: 22px;
-  width: 2px;
-  border-radius: 2px;
-  background: linear-gradient(var(--primary), color-mix(in srgb, var(--primary) 20%, transparent));
-  transform-origin: 50% 0;
+.htimeline > li { display: flex; min-width: 0; }
+/* The whole card is one link (Download, Install, the sign-in step), and it scales down a little under
+   the pointer (user, 2026-12-07). It uses the scale property, not transform, so the reveal-in
+   animation on the item does not fight it. */
+.hstep-card {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--outline-variant);
+  border-radius: var(--shape-l);
+  background: var(--surface-container-low);
+  color: inherit;
+  text-decoration: none;
+  transition: scale 0.2s var(--ease-standard), border-color 0.2s var(--ease-standard);
 }
-.htimeline > li { counter-increment: tl; position: relative; padding-inline-start: 64px; min-width: 0; }
-.htimeline > li::before {
-  content: counter(tl);
+.hstep-card:hover { scale: 0.98; border-color: var(--primary); text-decoration: none; }
+.hstep-card:active { scale: 0.96; }
+.hstep-card:focus-visible { outline: 2px solid var(--primary); outline-offset: 3px; }
+@media (prefers-reduced-motion: reduce) { .hstep-card { transition: none; } .hstep-card:hover, .hstep-card:active { scale: 1; } }
+.hstep-media {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  height: 220px;
+  background: var(--hstep-bg, var(--surface-container));
+}
+.hstep-media picture { display: block; width: 100%; height: 100%; }
+.hstep-media img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.hstep-media > img { width: auto; max-width: 100%; }
+.hstep-n {
   position: absolute;
-  inset-inline-start: 0;
-  top: 0;
+  inset-block-start: 14px;
+  inset-inline-start: 14px;
   display: grid;
   place-items: center;
-  width: 44px;
-  height: 44px;
+  width: 36px;
+  height: 36px;
   border-radius: var(--shape-full);
   background: var(--primary);
   color: var(--on-primary);
   font-weight: 600;
-  box-shadow: 0 0 0 6px var(--surface);
 }
-.htimeline h3 { margin: 0 0 6px; padding-top: 9px; font-size: 1.18rem; }
+.hstep-body { display: flex; flex-direction: column; flex: 1; padding: 20px 22px 22px; }
+.htimeline h3 { margin: 0 0 6px; font-size: 1.18rem; }
 .htimeline p { margin: 0 0 0.8rem; color: var(--on-surface-variant); max-width: 46ch; }
-.htimeline .step-shot { margin-top: 8px; }
-.tl-codes { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
-.tl-code {
-  font-family: var(--mono);
-  font-size: 0.95rem;
-  padding: 6px 12px;
-  border-radius: var(--shape-s);
-  background: var(--surface-container-high);
-  border: 1px solid var(--outline-variant);
-  color: var(--on-surface);
-  user-select: all;
+@media (min-width: 900px) {
+  .htimeline { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 24px; }
 }
+/* Toy clay cut-outs (ClayCut.astro): a transparent picture straight on the page or a card, in a
+   square box sized by --clay-size, so nothing shifts while it loads. One gentle idle each, from the
+   motion notes in design/clay/PROMPTS.md: clay-float bobs 6 px over 3.6 s, clay-settle lands once
+   (0.92 to 1.04 to 1). Both wait, paused, until app.js marks the box clay-live (in view), pause
+   again off screen, and stop entirely under reduced motion. Only transform moves, never layout. */
+.clay-cut { display: block; flex: none; width: var(--clay-size); height: var(--clay-size); }
+.clay-cut img { display: block; width: 100%; height: 100%; object-fit: contain; }
+@keyframes clay-float { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-6px); } }
+@keyframes clay-settle { 0% { transform: scale(0.92); } 60% { transform: scale(1.04); } 100% { transform: scale(1); } }
+.clay-float img { animation: clay-float 3.6s ease-in-out infinite; }
+.clay-settle img { animation: clay-settle 0.42s var(--ease-emphasised) both; }
+/* With scripting off nothing marks a box live, so the pause applies only where app.js runs. */
+.js .clay-cut:not(.clay-live) img { animation-play-state: paused; }
+@media (prefers-reduced-motion: reduce) {
+  .clay-float img, .clay-settle img { animation: none; }
+}
+
+/* Where the cut-outs sit. */
+.platform-art.clay-cut { width: 64px; height: 64px; }
+@media (max-width: 520px) { .platform-art.clay-cut { width: 52px; height: 52px; } }
+.card-shot-clay { display: grid; place-items: center; }
+.card-shot-clay .clay-cut { width: 60%; height: auto; aspect-ratio: 1; max-width: 150px; }
+.section-head-art { display: flex; align-items: center; gap: 20px; }
+.section-head-art .section-title { flex: 1 1 auto; }
+.section-art.clay-cut { width: 96px; height: 96px; }
+@media (max-width: 640px) { .section-art.clay-cut { width: 64px; height: 64px; } }
+.panel-art-head { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
+.panel-prose .panel-art-head h3 { margin: 0; }
+.head-art.clay-cut { width: min(280px, 100%); height: auto; aspect-ratio: 1; margin: 0 auto; }
+@media (min-width: 1080px) { .page-head-aside:has(> .head-art) { padding-top: clamp(24px, 3vw, 48px); } }
+.trust-shot { position: relative; }
+.trust-art.clay-cut { position: absolute; inset-inline-start: -28px; bottom: -36px; width: 128px; height: 128px; pointer-events: none; }
+@media (max-width: 640px) { .trust-art.clay-cut { width: 88px; height: 88px; inset-inline-start: -8px; bottom: -28px; } }
+
+/* Toy clay pictures (design/clay): a flat-colour square, decorative, 120 px in a step. */
+.clay-art { display: block; width: 120px; height: 120px; margin-top: 8px; overflow: hidden; border-radius: var(--shape-l); }
+.clay-art img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.clay-section .clay-art-end { float: inline-end; width: 128px; height: 128px; margin: 0 0 12px 20px; }
+[dir="rtl"] .clay-section .clay-art-end { margin: 0 20px 12px 0; }
+@media (max-width: 520px) { .clay-section .clay-art-end { width: 88px; height: 88px; margin-inline-start: 14px; } }
 .setup .steps-cta { margin-top: var(--space-head); }
 .setup .steps-cta .btn { gap: 10px; }
-.htimeline.reveal-wait::before { transform: scaleY(0); }
-.htimeline.reveal-wait.is-in::before { transform: none; transition: transform 0.8s cubic-bezier(0.16, 1, 0.3, 1) 0.1s; }
-@media (min-width: 1080px) {
-  .htimeline { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 40px; }
-  .htimeline::before {
-    top: 21px;
-    bottom: auto;
-    inset-inline: 22px calc((100% - 80px) / 3 - 22px);
-    width: auto;
-    height: 2px;
-    background: linear-gradient(90deg, var(--primary), color-mix(in srgb, var(--primary) 20%, transparent));
-    transform-origin: 0 50%;
-  }
-  [dir="rtl"] .htimeline::before { transform-origin: 100% 50%; }
-  .htimeline > li { padding-inline-start: 0; padding-top: 64px; }
-  .htimeline h3 { padding-top: 0; }
-  .htimeline.reveal-wait::before { transform: scaleX(0); }
-}
 
 /* ---------- Before you install ---------- */
 
@@ -4205,8 +4405,12 @@ body:has(.hstage) .bg-blob { animation: none; }
   transform: none;
   transition: opacity 0.6s cubic-bezier(0.16, 1, 0.3, 1), transform 0.6s cubic-bezier(0.16, 1, 0.3, 1);
 }
-.runs-in.reveal-wait.is-in .runs-group:nth-child(2) { transition-delay: 70ms; }
-.runs-in.reveal-wait.is-in .runs-group:nth-child(3) { transition-delay: 140ms; }
+.runs-in.reveal-wait.is-in .runs-group:nth-child(2) { transition-delay: 50ms; }
+.runs-in.reveal-wait.is-in .runs-group:nth-child(3) { transition-delay: 100ms; }
+.runs-in.reveal-wait.is-in .runs-group:nth-child(4) { transition-delay: 150ms; }
+.runs-in.reveal-wait.is-in .runs-group:nth-child(5) { transition-delay: 200ms; }
+.runs-in.reveal-wait.is-in .runs-group:nth-child(6) { transition-delay: 250ms; }
+.runs-in.reveal-wait.is-in .runs-group:nth-child(7) { transition-delay: 300ms; }
 
 /* The heading is simply there; the Chats screen slides in from the end side and the four answers
    follow, each icon settling as its line lands. At rest the screen still runs past the panel's
@@ -4261,7 +4465,6 @@ body:has(.hstage) .bg-blob { animation: none; }
   .hstage-tv, .fan-slot { animation: none !important; }
   .hstage-tilt { transform: none !important; transition: none; }
   .hbento.reveal-wait > .hcell { opacity: 1; transform: none; }
-  .htimeline.reveal-wait::before { transform: none; }
 }
 
 /* ==== end Home page sections ==== */
@@ -4295,7 +4498,7 @@ body:has(.hstage) .bg-blob { animation: none; }
   .header-inner > .nav-links { margin: 0; }
   .header-inner > .nav { justify-self: end; }
   .nav-links { position: relative; }
-  .nav-links > a { position: relative; z-index: 1; }
+  .nav-links > a, .nav-links > .nav-more { position: relative; z-index: 1; }
   .nav-pill {
     display: block;
     position: absolute;
@@ -4310,6 +4513,7 @@ body:has(.hstage) .bg-blob { animation: none; }
   }
   .nav-pill.is-on { opacity: 1; }
   .nav-links.has-pill > a:hover { background: transparent; }
+  .nav-links.has-pill > .nav-more > summary:hover, .nav-links.has-pill > .nav-more:not([open]) > summary:hover { background: transparent; }
   .nav-links.has-pill > a[aria-current="page"] { background: var(--surface-container); }
 }
 
@@ -4491,11 +4695,14 @@ body:has(.hstage) .bg-blob { animation: none; }
 .dl-tabs a:hover { text-decoration: none; border-color: var(--outline); }
 .dl-tabs a:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
 .dl-tab-name { white-space: nowrap; }
+/* The one long name may take two lines; the tabs keep one height (the grid's rows stretch them). */
+.dl-tabs a[data-tab="ios"] .dl-tab-name { white-space: normal; text-wrap: balance; }
 html[data-dl-tab="android-tv"] .dl-tabs a[data-tab="android-tv"],
 html[data-dl-tab="android"] .dl-tabs a[data-tab="android"],
 html[data-dl-tab="windows"] .dl-tabs a[data-tab="windows"],
 html[data-dl-tab="macos"] .dl-tabs a[data-tab="macos"],
-html[data-dl-tab="linux"] .dl-tabs a[data-tab="linux"] {
+html[data-dl-tab="linux"] .dl-tabs a[data-tab="linux"],
+html[data-dl-tab="ios"] .dl-tabs a[data-tab="ios"] {
   border-color: var(--primary);
   box-shadow: 0 0 0 1px var(--primary);
   background: var(--primary-container);
@@ -4503,11 +4710,17 @@ html[data-dl-tab="linux"] .dl-tabs a[data-tab="linux"] {
 }
 html[data-dl-tab] .platforms > .platform { display: none; }
 html[data-dl-tab="android-tv"] .platforms > #android-tv,
+html[data-dl-tab="android-tv"] .platforms > #samsung-tv,
+html[data-dl-tab="android-tv"] .platforms > #lg-tv,
 html[data-dl-tab="android"] .platforms > #android,
 html[data-dl-tab="windows"] .platforms > #windows,
 html[data-dl-tab="macos"] .platforms > #macos,
-html[data-dl-tab="linux"] .platforms > #linux { display: block; }
+html[data-dl-tab="linux"] .platforms > #linux,
+html[data-dl-tab="ios"] .platforms > #ios { display: block; }
 html[data-dl-tab] .platforms { margin-top: 0; }
+/* The release strip names the Android, TV and desktop release (v*); the iPhone and iPad card has its
+   own apple-v release and file, so the strip would name the wrong version there. */
+html[data-dl-tab="ios"] .release-strip { display: none; }
 /* A quick cross-fade when the reader changes tab; app.js sets dl-tabs-live after the first
    choice, so the card drawn with the page does not fade in. */
 @keyframes dl-tab-in { from { opacity: 0; } to { opacity: 1; } }
@@ -4515,8 +4728,10 @@ html.dl-tabs-live[data-dl-tab] .platforms > .platform { animation: dl-tab-in 0.2
 @media (max-width: 640px) {
   .dl-tabs { grid-auto-flow: row; grid-template-columns: repeat(6, minmax(0, 1fr)); grid-auto-rows: 1fr; gap: 8px; }
   .dl-tabs a { grid-column: span 2; min-height: 76px; font-size: 0.92rem; }
-  .dl-tabs a[data-tab="android-tv"] { grid-column: span 3; }
-  .dl-tabs a[data-tab="android"] { grid-column: span 3; }
+  /* Six tabs, three to a row. Without a DMG in the release the Mac tab is hidden, and the first
+     two take half a row each so neither row has a gap. */
+  .dl-tabs:has(a[data-tab="macos"][hidden]) a[data-tab="android-tv"],
+  .dl-tabs:has(a[data-tab="macos"][hidden]) a[data-tab="android"] { grid-column: span 3; }
 }
 
 /* The numbered lines of a device's card: three short steps in plain words. */
@@ -4556,9 +4771,23 @@ html.dl-tabs-live[data-dl-tab] .platforms > .platform { animation: dl-tab-in 0.2
   .code-note { margin-inline-start: calc(50% + 18px); }
 }
 .dl-sign-in { margin: 14px 0 0; padding-inline-start: 44px; color: var(--on-surface-variant); font-size: 0.95rem; }
-.dl-more { margin-top: 18px; }
+/* The real sign-in screen, right under the step that mentions it: a small TV mockup, not the
+   full-width showcase rows the feature pages use. */
+.dl-sign-in-shot { max-width: 560px; margin: 16px 0 0 44px; }
+.dl-sign-in-shot .shot { gap: 16px; }
+.dl-sign-in-shot .device-tv { max-width: 320px; }
+.dl-sign-in-shot figcaption { font-size: 0.9rem; }
+@media (max-width: 600px) {
+  .dl-sign-in-shot { margin-inline-start: 0; max-width: none; }
+}
+/* The same small TV mockup, inside a numbered step rather than a download card. */
+.step-shot { max-width: 560px; margin-top: 16px; }
+.step-shot .shot { gap: 16px; }
+.step-shot .device-tv { max-width: 320px; }
+.step-shot figcaption { font-size: 0.9rem; }
+.code-fold.dl-more { margin-top: 18px; }
 .dl-more .callout { margin-top: 4px; }
-.dl-files { margin-top: 20px; }
+.code-fold.dl-files { margin-top: 20px; }
 /* The card sits right under the tabs in the head, on the same ground. */
 .hp .band#download { padding-top: 0; }
 .hp #download .release-strip { margin-top: 20px; }
@@ -4757,16 +4986,17 @@ html.dl-tabs-live[data-dl-tab] .platforms > .platform { animation: dl-tab-in 0.2
 
 .install-pick { margin-top: clamp(24px, 3vw, 32px); }
 .install-pick-h { margin: 0 0 12px; font-size: 0.9rem; color: var(--on-surface-variant); }
-.install-pick-row { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); grid-auto-rows: 1fr; gap: 10px; }
+.install-pick-row { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); grid-auto-rows: 1fr; gap: 10px; }
 .install-pick-row a {
   position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
+  /* Top aligned: a two-line label must not lift its icon above its neighbours'. */
+  justify-content: flex-start;
   gap: 8px;
   min-height: 92px;
-  padding: 14px 8px;
+  padding: 18px 8px 14px;
   border: 1px solid var(--outline-variant);
   border-radius: var(--shape-l);
   background: var(--surface-container-low);
@@ -4782,9 +5012,10 @@ html.dl-tabs-live[data-dl-tab] .platforms > .platform { animation: dl-tab-in 0.2
 .install-pick-row a.is-yours { border-color: var(--primary); box-shadow: 0 0 0 1px var(--primary); background: var(--primary-container); color: var(--on-primary-container); }
 .install-pick-more { display: inline-block; margin-top: 14px; font-size: 0.9rem; }
 @media (max-width: 640px) {
-  .install-pick-row { grid-template-columns: repeat(6, minmax(0, 1fr)); }
-  .install-pick-row a { grid-column: span 2; min-height: 84px; }
-  .install-pick-row a:nth-child(4) { grid-column: 2 / span 2; }
+  /* Seven tiles: three on the first row, four under them (a 12 column grid). */
+  .install-pick-row { grid-template-columns: repeat(12, minmax(0, 1fr)); }
+  .install-pick-row a { min-height: 84px; grid-column: span 3; }
+  .install-pick-row a:nth-child(-n+3) { grid-column: span 4; }
 }
 
 .step-time {
@@ -4852,8 +5083,9 @@ html.dl-tabs-live[data-dl-tab] .platforms > .platform { animation: dl-tab-in 0.2
 }
 .code-fold > summary::-webkit-details-marker { display: none; }
 .code-fold > summary:hover { border-color: var(--outline); }
-.code-fold > summary svg { width: 18px; height: 18px; transition: transform 0.25s var(--ease-standard); }
-.code-fold[open] > summary svg { transform: rotate(-180deg); }
+.code-fold > summary svg { width: 18px; height: 18px; }
+.code-fold > summary svg:last-child { transition: transform 0.25s var(--ease-standard); }
+.code-fold[open] > summary svg:last-child { transform: rotate(-180deg); }
 .code-fold[open] > summary { margin-bottom: 12px; }
 
 /* ---------- FAQ page ---------- */
@@ -4980,9 +5212,6 @@ html.dl-tabs-live[data-dl-tab] .platforms > .platform { animation: dl-tab-in 0.2
 .platforms .abi.pick .badge-quiet { background: var(--secondary-container); color: var(--on-secondary-container); }
 .platforms .abi.pick .abi-cmd { background: var(--surface-container-high); }
 
-/* No iPhone: a plain line. */
-.hp #download .later { padding: 0; border: 0; margin-top: 16px; }
-
 /* What it does: text on the page, a hairline over each item; the items with a picture keep the
    picture's own frame. */
 .feat,
@@ -5051,3 +5280,233 @@ html.dl-tabs-live[data-dl-tab] .platforms > .platform { animation: dl-tab-in 0.2
 .star-inset { margin: clamp(28px, 4vw, 44px) 0; }
 
 /* ==== end Header pages ==== */
+
+/* The line under the two pay buttons on /support/, which says what each of them takes. */
+.upi-aside { max-width: none; margin-top: 0; padding-top: 14px; border-top: 1px solid var(--outline-variant); color: var(--on-surface-variant); font-size: 0.94rem; }
+
+/* ---------- Support: the sheet, its dialog and the slim card (support/*.astro, W3 2026-12-07) ----------
+   One body (SupportSheet) inline on /support/ and inside the dialog. Borders, not shadows (site
+   preference); the pay buttons keep each brand's colours; Skip is the same size as the pay button
+   beside it. The dialog rises once on open (none under reduced motion); the clay art settles
+   through ClayCut. */
+.sup-sheet { display: grid; justify-items: center; gap: 12px; text-align: center; }
+.sup-state { display: grid; justify-items: center; gap: 12px; width: 100%; }
+.sup-eyebrow {
+  margin: 0;
+  padding: 4px 12px;
+  border-radius: var(--shape-full);
+  background: var(--secondary-container);
+  color: var(--on-secondary-container);
+  font-size: 0.84rem;
+  font-weight: 600;
+}
+.sup-art.clay-cut { width: 96px; height: 96px; }
+.sup-sheet-page .sup-art.clay-cut { width: 140px; height: 140px; }
+.sup-title { margin: 0; font-size: clamp(1.3rem, 3vw, 1.7rem); font-weight: 600; line-height: 1.25; color: var(--on-surface); }
+.sup-title:focus { outline: none; }
+.sup-title:focus-visible { outline: 2px solid var(--primary); outline-offset: 4px; border-radius: var(--shape-xs); }
+.sup-sheet .sup-body { margin: 0; max-width: 46ch; color: var(--on-surface-variant); font-size: 0.98rem; line-height: 1.6; text-wrap: pretty; }
+.sup-sheet .sup-note, .sup-sheet .sup-since { margin: 0; color: var(--on-surface-variant); font-size: 0.86rem; line-height: 1.45; }
+.sup-sheet .sup-since { color: var(--on-surface); font-weight: 600; }
+.sup-said { margin: 0; color: var(--on-surface-variant); font-size: 0.9rem; }
+.sup-said:empty { display: none; }
+
+/* The amount: the value and its Suggested tag over a stepped slider (0, 49, 99, 199, 499). */
+.sup-amount { width: 100%; max-width: 400px; margin-top: 4px; padding: 14px 16px 10px; border: 1px solid var(--outline-variant); border-radius: var(--shape-l); background: var(--surface-container-lowest); }
+.sup-amount-head { display: flex; align-items: baseline; justify-content: center; flex-wrap: wrap; gap: 4px 10px; }
+.sup-amount-label { flex-basis: 100%; color: var(--on-surface-variant); font-size: 0.84rem; font-weight: 500; }
+.sup-value { color: var(--on-surface); font-size: 1.9rem; font-weight: 600; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.sup-tag {
+  padding: 2px 10px;
+  border-radius: var(--shape-full);
+  background: var(--tertiary-container);
+  color: var(--on-tertiary-container);
+  font-size: 0.78rem;
+  font-weight: 600;
+}
+.sup-range {
+  display: block;
+  width: 100%;
+  height: 44px;
+  margin: 2px 0 0;
+  accent-color: var(--primary);
+  cursor: pointer;
+}
+.sup-range:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; border-radius: var(--shape-xs); }
+/* The labels sit under the slider's five stops: a thumb is about 16 px wide, so stop i is at
+   8 px + (100% - 16 px) * i / 4 from the start edge. */
+.sup-notches { position: relative; height: 32px; margin: -4px 0 0; }
+.sup-notches button {
+  position: absolute;
+  top: 0;
+  min-width: 40px;
+  min-height: 32px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: var(--shape-full);
+  background: transparent;
+  color: var(--on-surface-variant);
+  font: inherit;
+  font-size: 0.82rem;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transform: translateX(-50%);
+}
+[dir="rtl"] .sup-notches button { transform: translateX(50%); }
+.sup-notches button:nth-child(1) { inset-inline-start: 8px; }
+.sup-notches button:nth-child(2) { inset-inline-start: calc(8px + (100% - 16px) * 0.25); }
+.sup-notches button:nth-child(3) { inset-inline-start: calc(8px + (100% - 16px) * 0.5); }
+.sup-notches button:nth-child(4) { inset-inline-start: calc(8px + (100% - 16px) * 0.75); }
+.sup-notches button:nth-child(5) { inset-inline-start: calc(100% - 8px); }
+.sup-notches button.is-on { color: var(--on-surface); font-weight: 600; }
+.sup-notches button:hover { background: var(--surface-container); }
+
+/* The buttons: the pay button and Skip side by side, the same height and width. */
+.sup-actions { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 10px; width: 100%; max-width: 420px; margin-top: 4px; }
+.sup-actions-one { max-width: 260px; }
+.sup-actions .btn {
+  min-height: 52px;
+  justify-content: center;
+  padding: 10px 14px;
+  gap: 10px;
+  border-radius: var(--shape-l);
+  font-size: 0.98rem;
+  white-space: nowrap;
+}
+.sup-actions .btn span { overflow: hidden; text-overflow: ellipsis; }
+.sup-actions .btn-upi .upi-mark { width: 26px; height: 26px; }
+.sup-actions .btn-bmc .bmc-cup { width: 16px; height: 23px; }
+.sup-skip { border: 1px solid var(--outline); background: var(--surface-container-lowest); color: var(--on-surface); cursor: pointer; font: inherit; font-weight: 600; }
+.sup-skip:hover { background: var(--surface-container); }
+.sup-actions .btn:active { transform: scale(0.98); }
+.sup-sheet button.btn { font-family: inherit; cursor: pointer; }
+.sup-coffee-alt { font-size: 0.9rem; }
+.sup-quiet-btn {
+  min-height: 40px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: var(--shape-full);
+  background: transparent;
+  color: var(--on-surface-variant);
+  font: inherit;
+  font-size: 0.88rem;
+  font-weight: 500;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+.sup-quiet-btn:hover { background: var(--surface-container); color: var(--on-surface); }
+.sup-retry { margin: 0; font-size: 0.86rem; }
+@media (max-width: 420px) {
+  .sup-actions { grid-auto-flow: row; }
+}
+
+/* On /support/ the sheet is the page's first card. */
+.policy-wrap .sup-page-card { padding: clamp(24px, 4vw, 40px) clamp(18px, 4vw, 40px); }
+.policy-wrap .sup-page-card p { line-height: 1.6; }
+
+/* The dialog: centred over a dimmed page, scrolls inside on a short screen. */
+.sup-dialog {
+  width: min(460px, calc(100% - 24px));
+  max-width: none;
+  max-height: calc(100dvh - 24px);
+  margin: auto;
+  padding: 24px 20px 18px;
+  border: 1px solid var(--outline-variant);
+  border-radius: var(--shape-xl);
+  background: var(--surface-container-low);
+  color: var(--on-surface);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.sup-dialog::backdrop { background: rgba(13, 12, 34, 0.55); }
+.sup-dialog[open] { animation: sup-in 0.35s var(--ease-emphasised); }
+.sup-dialog[open]::backdrop { animation: sup-fade 0.25s var(--ease-standard); }
+@keyframes sup-in { from { opacity: 0; transform: translate3d(0, 16px, 0) scale(0.98); } }
+@keyframes sup-fade { from { opacity: 0; } }
+
+/* The slim card: in the page's flow, shown only when the ladder allows an ask (html.sup-ask, set
+   before the first paint) or when it holds this page's answer (sup-keep). */
+.sup-slim { display: none; }
+.js.sup-ask .sup-slim, .sup-slim.sup-keep {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px 18px;
+  margin: clamp(20px, 3vw, 32px) 0;
+  padding: 14px clamp(16px, 2.4vw, 22px);
+  border: 1px solid var(--outline-variant);
+  border-radius: var(--shape-xl);
+  background: var(--surface-container-low);
+  text-align: start;
+}
+.sup-slim-art.clay-cut { width: 72px; height: 72px; }
+.sup-slim-text { display: grid; gap: 2px; min-width: 0; }
+.sup-slim-title { margin: 0; color: var(--on-surface); font-size: 1.08rem; font-weight: 600; }
+.sup-slim-line { margin: 0; color: var(--on-surface-variant); font-size: 0.94rem; line-height: 1.5; }
+.sup-slim-actions { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 8px; }
+.sup-slim-actions[hidden] { display: none; }
+.sup-slim-actions .btn { justify-content: center; min-height: 44px; padding: 8px 18px; font-family: inherit; cursor: pointer; white-space: nowrap; }
+@media (max-width: 700px) {
+  .js.sup-ask .sup-slim, .sup-slim.sup-keep { grid-template-columns: auto minmax(0, 1fr); }
+  .sup-slim-actions { grid-column: 1 / -1; }
+  .sup-slim-art.clay-cut { width: 56px; height: 56px; }
+}
+/* Someone who supported or asked not to be asked: the floating card stays away too. */
+.sup-quiet .bmc-float { display: none !important; }
+
+@media (prefers-reduced-motion: reduce) {
+  .sup-dialog[open], .sup-dialog[open]::backdrop { animation: none; }
+  .sup-actions .btn:active { transform: none; }
+}
+
+/* ---------- Install warnings: drawn stand-ins for a step's window (/install-warnings/) ---------- */
+.mock-fig { margin: 18px 0 0; max-width: 460px; }
+.mock-fig figcaption { margin-top: 8px; font-size: 0.86rem; color: var(--on-surface-variant); }
+.mock {
+  border: 1px solid var(--outline);
+  border-radius: var(--shape-m);
+  background: var(--surface-container-lowest);
+  color: var(--on-surface);
+  overflow: hidden;
+  font-size: 0.92rem;
+  line-height: 1.45;
+}
+.mock-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+  background: var(--surface-container-high);
+  border-bottom: 1px solid var(--outline-variant);
+  font-size: 0.82rem;
+  color: var(--on-surface-variant);
+}
+.mock-dots { display: inline-flex; gap: 6px; }
+.mock-dots i { width: 10px; height: 10px; border-radius: 50%; background: var(--outline); opacity: 0.55; }
+.mock-close { margin-inline-start: auto; font-size: 1.1rem; line-height: 1; }
+.mock-body { padding: 16px 18px 18px; display: grid; gap: 10px; }
+.mock-body h4 { margin: 0; font-size: 1.05rem; font-weight: 600; }
+.mock-body p { margin: 0; color: var(--on-surface-variant); }
+.mock-win .mock-body { background: var(--primary-container); color: var(--on-primary-container); }
+.mock-win .mock-body h4, .mock-win .mock-body p { color: inherit; }
+.mock-link { color: inherit; text-decoration: underline; width: fit-content; }
+.mock-actions { display: flex; flex-wrap: wrap; gap: 10px; justify-content: flex-end; margin-top: 4px; }
+.mock-btn {
+  padding: 6px 16px;
+  border: 1px solid var(--outline);
+  border-radius: var(--shape-xs);
+  background: var(--surface-container-lowest);
+  color: var(--on-surface);
+  font-size: 0.88rem;
+}
+.mock-row {
+  padding: 8px 12px;
+  border: 1px solid var(--outline-variant);
+  border-radius: var(--shape-s);
+  background: var(--surface-container-low);
+}
+.mock-target { outline: 3px solid var(--primary); outline-offset: 2px; font-weight: 600; }
+.mock-btn.mock-target { background: var(--primary); color: var(--on-primary); border-color: var(--primary); }
+.warn-cmd { overflow-x: auto; }
+.steps-rail + .two-col, .steps-rail + .panel { margin-top: 32px; }

@@ -16,7 +16,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.gestures.detectTapGestures
+import com.tmplayer.ui.theme.collectIsFocusVisibleAsState
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.input.pointer.pointerInput
+import com.tmplayer.ui.theme.focusRing
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -94,6 +99,58 @@ fun <T> ChoicePopover(
     onDismiss: () -> Unit,
     title: String? = null,
 ) {
+    PopoverCard(open, anchor, onDismiss) {
+        if (title != null) PopoverHeading(title)
+        choices.forEach { choice ->
+            ChoiceRow(choice.label, choice.icon, chosen = choice.value == selected) { onPick(choice.value) }
+        }
+    }
+}
+
+/** One line of a [GroupedChoicePopover]: what it says, its glyph, whether it is in force, and what a press does. */
+class GroupedChoice(val label: String, val icon: ImageVector?, val chosen: Boolean, val onPick: () -> Unit)
+
+/** A titled group of lines in a [GroupedChoicePopover], one choice of its own (an order, a filter). */
+class ChoiceGroup(val title: String, val choices: List<GroupedChoice>)
+
+/**
+ * A [ChoicePopover] of several groups, each with its heading and its own line in force: a chat's
+ * Sort and filter menu, where the order, which videos show and the size limits are picked in one
+ * card. What a pick does, closing the card included, is the line's own [GroupedChoice.onPick].
+ */
+@Composable
+fun GroupedChoicePopover(
+    open: Boolean,
+    anchor: PopoverAnchor,
+    groups: List<ChoiceGroup>,
+    onDismiss: () -> Unit,
+) {
+    PopoverCard(open, anchor, onDismiss) {
+        groups.filter { it.choices.isNotEmpty() }.forEachIndexed { index, group ->
+            PopoverHeading(group.title, top = if (index == 0) 8.dp else 14.dp)
+            group.choices.forEach { choice -> ChoiceRow(choice.label, choice.icon, chosen = choice.chosen, onClick = choice.onPick) }
+        }
+    }
+}
+
+@Composable
+private fun PopoverHeading(title: String, top: androidx.compose.ui.unit.Dp = 8.dp) {
+    Text(
+        title,
+        style = MaterialTheme.typography.labelMedium,
+        color = Tone.muted,
+        modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = top, bottom = 4.dp),
+    )
+}
+
+/** The floating card both popovers draw in: the scrim, the place by the [anchor], the grow-in. */
+@Composable
+private fun PopoverCard(
+    open: Boolean,
+    anchor: PopoverAnchor,
+    onDismiss: () -> Unit,
+    content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit,
+) {
     val reduced = rememberLessMotion()
     BackHandler(enabled = open, onBack = onDismiss)
     AnimatedVisibility(
@@ -105,7 +162,8 @@ fun <T> ChoicePopover(
             Modifier
                 .fillMaxSize()
                 .background(FloatingTone.scrim)
-                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onDismiss),
+                // Pointer only (see [scrimDismiss]): Esc and Back are the keyboard's way.
+                .scrimDismiss(onDismiss),
         )
     }
     var here by remember { mutableStateOf<LayoutCoordinates?>(null) }
@@ -116,7 +174,10 @@ fun <T> ChoicePopover(
             modifier = Modifier.layout { measurable, constraints ->
                 val margin = 12.dp.roundToPx()
                 val gap = 8.dp.roundToPx()
-                val placeable = measurable.measure(constraints.copy(minWidth = 0, minHeight = 0))
+                // Never taller than the room less its margins: a long menu (a chat's Sort and
+                // filter) scrolls inside the card rather than running off the screen.
+                val tallest = if (constraints.hasBoundedHeight) (constraints.maxHeight - margin * 2).coerceAtLeast(0) else constraints.maxHeight
+                val placeable = measurable.measure(constraints.copy(minWidth = 0, minHeight = 0, maxHeight = tallest))
                 val own = here?.positionInWindow() ?: Offset.Zero
                 val button = anchor.bounds?.translate(-own.x, -own.y)
                 val width = constraints.maxWidth
@@ -145,27 +206,17 @@ fun <T> ChoicePopover(
             Column(
                 Modifier
                     .widthIn(min = POPOVER_MIN, max = POPOVER_MAX)
-                    .shadow(8.dp, POPOVER_SHAPE)
+                    .shadow(com.tmplayer.ui.theme.Floating.Shadow, POPOVER_SHAPE)
                     .clip(POPOVER_SHAPE)
                     .background(FloatingTone.dialog)
                     .border(floatingBorder(), POPOVER_SHAPE)
-                    // Taps inside the card stay inside it rather than reaching the scrim.
-                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
+                    // Taps inside the card stay inside it rather than reaching the scrim. A tap
+                    // handler, not a clickable: no Tab stop and no button a reader hears that does nothing.
+                    .pointerInput(Unit) { detectTapGestures { } }
                     .verticalScroll(rememberScrollState())
                     .padding(4.dp),
-            ) {
-                if (title != null) {
-                    Text(
-                        title,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = Tone.muted,
-                        modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 4.dp),
-                    )
-                }
-                choices.forEach { choice ->
-                    ChoiceRow(choice.label, choice.icon, chosen = choice.value == selected) { onPick(choice.value) }
-                }
-            }
+                content = content,
+            )
         }
     }
 }
@@ -178,21 +229,26 @@ fun <T> ChoicePopover(
 @Composable
 fun ChoiceRow(label: String, icon: ImageVector?, chosen: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val press = remember { MutableInteractionSource() }
+    val focused by press.collectIsFocusVisibleAsState()
+    // A new choice taken is one tick; the one already chosen pressed again is not news.
+    val tick = rememberStepTick()
     val back by animateColorAsState(if (chosen) Tone.accent.copy(alpha = 0.14f) else Color.Transparent, Motion.standard(Motion.Fast), label = "choiceBack")
     val ink by animateColorAsState(if (chosen) Tone.accent else Tone.text, Motion.standard(Motion.Fast), label = "choiceInk")
     Row(
         modifier
             .fillMaxWidth()
-            .height(ROW_HEIGHT)
+            // At least 44 dp, and taller when a big font wraps the words to a second line.
+            .heightIn(min = ROW_HEIGHT)
             .clip(ROW_SHAPE)
             .background(back)
-            .selectable(selected = chosen, interactionSource = press, indication = ripple(), role = Role.Button, onClick = onClick)
-            .padding(horizontal = 12.dp),
+            .focusRing(focused, ROW_SHAPE)
+            .selectable(selected = chosen, interactionSource = press, indication = ripple(), role = Role.Button, onClick = { if (!chosen) tick(); onClick() })
+            .padding(horizontal = 12.dp, vertical = 4.dp),
         verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         if (icon != null) Icon(icon, contentDescription = null, tint = ink, modifier = Modifier.size(20.dp).pressScale(press))
-        Text(label, style = MaterialTheme.typography.bodyMedium, color = ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        Text(label, style = MaterialTheme.typography.bodyMedium, color = ink, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
         AnimatedVisibility(visible = chosen, enter = fadeIn(Motion.standard(Motion.Fast)) + scaleIn(Motion.standard(Motion.Fast), initialScale = 0.6f), exit = fadeOut(Motion.standard(Motion.Fast))) {
             Icon(TmIcons.Check, contentDescription = null, tint = Tone.accent, modifier = Modifier.size(18.dp))
         }

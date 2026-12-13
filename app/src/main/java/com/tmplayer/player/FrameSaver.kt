@@ -38,6 +38,9 @@ object FrameSaver {
 
     /** The frame showing in [surface], [width] by [height] (the video's size), or null when it could not be read. */
     suspend fun capture(surface: SurfaceView, width: Int, height: Int): Bitmap? {
+        // PixelCopy is Android 7's. The menu only offers this from [supported] on, so this is a
+        // second line, not the one that hides it.
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return null
         if (width <= 0 || height <= 0 || !surface.holder.surface.isValid) return null
         val scale = minOf(1f, MAX_SIDE.toFloat() / maxOf(width, height))
         val bitmap = Bitmap.createBitmap((width * scale).toInt().coerceAtLeast(1), (height * scale).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
@@ -73,20 +76,23 @@ object FrameSaver {
             resolver.openOutputStream(uri)?.use { out -> bitmap.compress(Bitmap.CompressFormat.PNG, 100, out) } == true
         }.getOrDefault(false)
         if (!written) {
-            runCatching { resolver.delete(uri, null, null) }
+            val _ = runCatching { resolver.delete(uri, null, null) }
             return@withContext null
         }
-        runCatching {
+        val _ = runCatching {
             resolver.update(uri, ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }, null, null)
         }
         uri
     }
 
+    private val VIDEO_EXTENSION = Regex("(?i)\\.(mkv|mp4|m4v|mov|webm|avi|ts|wmv|flv)$")
+    private val WHITESPACE = Regex("\\s+")
+
     /** "Night Train 01-02-03.png": the video's name without its extension, and the moment. */
     fun fileName(title: String, positionMs: Long): String {
-        val name = title.replace(Regex("(?i)\\.(mkv|mp4|m4v|mov|webm|avi|ts|wmv|flv)$"), "")
+        val name = title.replace(VIDEO_EXTENSION, "")
             .map { c -> if (c < ' ' || c in "\\/:*?\"<>|") ' ' else c }.joinToString("")
-            .replace(Regex("\\s+"), " ").take(80).trim().trimEnd('.', ' ')
+            .replace(WHITESPACE, " ").take(80).trim().trimEnd('.', ' ')
             .ifBlank { "TMPlayer" }
         val total = (positionMs / 1000).coerceAtLeast(0)
         val h = total / 3600

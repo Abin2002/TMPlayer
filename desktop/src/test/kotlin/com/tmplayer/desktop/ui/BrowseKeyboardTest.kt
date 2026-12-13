@@ -227,9 +227,10 @@ class BrowseKeyboardTest {
         assertEquals(null, shell.detail)
         assertEquals("Video 5", shell.nowPlaying?.item?.title)
         shell.closePlayer()
-        onNode(poster(1)).performMouseInput { rightClick() }
+        // The first poster stays in sight to the start of the sheet, under its scrim.
+        onNode(poster(0)).performMouseInput { rightClick() }
         waitForIdle()
-        onNode(poster(1)).performMouseInput { click(androidx.compose.ui.geometry.Offset(10f, 10f)) }
+        onNode(poster(0)).performMouseInput { click(androidx.compose.ui.geometry.Offset(10f, 10f)) }
         waitForIdle()
         assertEquals(null, shell.detail)
     }
@@ -248,9 +249,11 @@ class BrowseKeyboardTest {
         onNode(poster(0)).performMouseInput { rightClick() }
         waitForIdle()
         onNodeWithText("Play").assertExists()
-        onNodeWithText("Watched").assertExists()
+        // Beside Play the everyday actions are round buttons, named by their descriptions.
+        onNode(androidx.compose.ui.test.hasContentDescription("Mark as watched")).assertExists()
         for (gone in listOf("Download", "Copy link", "Copy Telegram link", "Open with", "Open in another player", "Select videos")) {
             onNodeWithText(gone, substring = true).assertDoesNotExist()
+            onNode(androidx.compose.ui.test.hasContentDescription(gone, substring = true)).assertDoesNotExist()
         }
         shell.closeDetail()
     }
@@ -291,7 +294,8 @@ class BrowseKeyboardTest {
         var starred by mutableStateOf(emptySet<Long>())
         setContent {
             TmMaterialTheme(dark = true) {
-                Box(Modifier.size(900.dp, 500.dp)) {
+                // Narrow enough for the one column list: wider windows draw the grid of chats.
+                Box(Modifier.size(600.dp, 500.dp)) {
                     val list = remember { LazyListState() }
                     val nav = rememberKeyboardNav(remember(list) { ListSurface(list) })
                     ChatList(chats, starred, list, nav, onOpen = { opened = it }, onStar = { starred = starred + it.id })
@@ -319,17 +323,14 @@ class BrowseKeyboardTest {
     }
 
     @Test
-    fun `p m a and r pin mute archive and mark read the focused chat, and shift F10 opens its menu`() = runComposeUiTest {
+    fun `h hides the focused chat, and shift F10 opens its menu with no telegram write left in it`() = runComposeUiTest {
         val chats = listOf(
             ChatSummary(id = 1, title = "Quiet", miniThumbnail = null, photoFileId = 0, kind = ChatKind.Channel, unreadCount = 0),
             ChatSummary(id = 2, title = "Busy", miniThumbnail = null, photoFileId = 0, kind = ChatKind.Channel, unreadCount = 4),
         )
         val done = mutableListOf<String>()
         val actions = ChatRowActions(
-            onTogglePinned = { done += "pin ${it.id}" },
-            onToggleMuted = { done += "mute ${it.id}" },
-            onToggleArchived = { done += "archive ${it.id}" },
-            onMarkRead = { done += "read ${it.id}" },
+            onHide = { done += "hide ${it.id}" },
         )
         setContent {
             TmMaterialTheme(dark = true) {
@@ -342,23 +343,19 @@ class BrowseKeyboardTest {
         }
         fun row(title: String) = hasText(title) and hasClickAction() and SemanticsMatcher.keyIsDefined(androidx.compose.ui.semantics.SemanticsProperties.Focused)
         onNode(row("Busy")).requestFocus()
-        onNode(isFocused()).performKeyInput { pressKey(Key.P) }
-        onNode(isFocused()).performKeyInput { pressKey(Key.M) }
-        onNode(isFocused()).performKeyInput { pressKey(Key.A) }
-        onNode(isFocused()).performKeyInput { pressKey(Key.R) }
-        assertEquals(listOf("pin 2", "mute 2", "archive 2", "read 2"), done)
+        onNode(isFocused()).performKeyInput { pressKey(Key.H) }
+        assertEquals(listOf("hide 2"), done)
 
-        // Nothing unread: R has nothing to clear, and the menu does not offer it.
         done.clear()
         onNode(row("Quiet")).requestFocus()
-        onNode(isFocused()).performKeyInput { pressKey(Key.R) }
-        assertEquals(emptyList<String>(), done)
         onNode(isFocused()).performKeyInput { withKeyDown(Key.ShiftLeft) { pressKey(Key.F10) } }
-        onNodeWithText("Pin to the top").assertExists()
-        onNodeWithText("Mute").assertExists()
-        onNodeWithText("Archive").assertExists()
+        onNodeWithText("Open").assertExists()
+        onNodeWithText("Remove from TMPlayer").assertExists()
+        onNodeWithText("Pin to the top").assertDoesNotExist()
+        onNodeWithText("Mute").assertDoesNotExist()
+        onNodeWithText("Archive").assertDoesNotExist()
         onNodeWithText("Mark as read").assertDoesNotExist()
-        onNodeWithText("Pin to the top").performClick()
-        assertEquals(listOf("pin 1"), done)
+        onNodeWithText("Remove from TMPlayer").performClick()
+        assertEquals(listOf("hide 1"), done)
     }
 }

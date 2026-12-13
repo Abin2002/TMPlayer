@@ -1,11 +1,10 @@
 package com.tmplayer.ui.components
 
 import androidx.compose.runtime.Composable
+import com.tmplayer.data.NameInitial
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
-import com.tmplayer.ui.theme.Tone
 
 /**
  * A media preview that never leaves a hole in the grid: the blurred inline preview paints
@@ -14,8 +13,8 @@ import com.tmplayer.ui.theme.Tone
  * here.
  *
  * A video passes its [cover], and a file with no picture then gets its [GeneratedCover]. A chat's
- * or an account's picture passes none and keeps the letter of [fallbackLabel], which is what a
- * missing face looks like everywhere else on the device.
+ * or an account's picture passes none and gets [NameArtTile]: [fallbackLabel]'s own colour with
+ * its first letter on it, which is what a missing face looks like everywhere else on the device.
  */
 @Composable
 fun MediaPreview(
@@ -24,22 +23,38 @@ fun MediaPreview(
     fallbackLabel: String,
     modifier: Modifier = Modifier,
     cover: Cover? = null,
+    /** False when the name is written beside or under the art: see [MediaArt]. */
+    showCoverTitle: Boolean = true,
+    /** Telegram's stable id of the picture, or empty: see [MediaArt]. */
+    thumbnailKey: String = "",
 ) {
     if (cover != null) {
-        MediaArt(miniThumbnail, thumbnailFileId, modifier, cover = cover, compactCover = isTouch())
+        MediaArt(miniThumbnail, thumbnailFileId, modifier, cover = cover, compactCover = isTouch(), showCoverTitle = showCoverTitle, thumbnailKey = thumbnailKey)
         return
     }
-    MediaArt(miniThumbnail, thumbnailFileId, modifier) {
-        Text(
-            fallbackLabel.take(1).uppercase(),
-            // The tile this letter stands in for is a third of the size on a phone, where a
-            // headline glyph fills it corner to corner and reads as a mistake.
-            style = if (isTouch()) {
-                MaterialTheme.typography.titleLarge
-            } else {
-                MaterialTheme.typography.headlineLarge
-            },
-            color = if (isTouch()) Tone.muted else Color.Unspecified,
-        )
+    MediaArt(miniThumbnail, thumbnailFileId, modifier, thumbnailKey = thumbnailKey) {
+        // The name's own colour under the letter (HX30 a). A name of only emoji or symbols has no
+        // letter at all: the colour then stands alone, which still reads as art and not as a hole.
+        NameArtTile(fallbackLabel) {
+            val letter = NameInitial.of(fallbackLabel) ?: return@NameArtTile
+            // A picture sized to its tile, not text to read larger: at twice the font the letter outgrew a 36 dp
+            // avatar (112 px of letter in 99), so it is laid out at font scale 1 (phone audit, 2026-11-25).
+            val density = androidx.compose.ui.platform.LocalDensity.current
+            androidx.compose.runtime.CompositionLocalProvider(
+                androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(density.density, 1f),
+            ) {
+                Text(
+                    letter,
+                    // The tile this letter stands in for is a third of the size on a phone, where a
+                    // headline glyph fills it corner to corner and reads as a mistake.
+                    style = if (isTouch()) {
+                        MaterialTheme.typography.titleLarge
+                    } else {
+                        MaterialTheme.typography.headlineLarge
+                    },
+                    color = NameArt.onLetter,
+                )
+            }
+        }
     }
 }

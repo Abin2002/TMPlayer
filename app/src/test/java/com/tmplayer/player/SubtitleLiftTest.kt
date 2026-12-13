@@ -1,0 +1,66 @@
+package com.tmplayer.player
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * Where subtitles stand while the row is up. The numbers are a 1080 px television (48 dp off the
+ * edge at 2x is 96 px, a row 340 px tall, the play disc's foot at 612) and a phone held sideways.
+ */
+class SubtitleLiftTest {
+
+    private val tvTextBottom = 1080 - 96
+    private val tvRowTop = 1080 - 340
+
+    @Test
+    fun `with the row down the lines stay where they are`() {
+        val place = SubtitleLift.place(false, false, tvTextBottom, tvRowTop, room = 10, gap = 16, tv = true)
+        assertEquals(SubtitleLift.Place(0, hidden = false), place)
+    }
+
+    @Test
+    fun `a television's lines sit just over the raised row instead of fading`() {
+        // Room for one line under the disc: 984 - 54 - 16 - 612 = 302, more than the 260 needed.
+        val place = SubtitleLift.place(true, false, tvTextBottom, tvRowTop, room = 302, gap = 16, tv = true)
+        assertFalse(place.hidden)
+        assertEquals(tvTextBottom + 16 - tvRowTop, place.lift)
+    }
+
+    @Test
+    fun `a television climbs only as far as clearing the row takes, not the row's whole height`() {
+        val place = SubtitleLift.place(true, false, tvTextBottom, tvRowTop, room = null, gap = 16, tv = true)
+        assertEquals(260, place.lift)
+    }
+
+    @Test
+    fun `lines already clear of the row do not move`() {
+        val place = SubtitleLift.place(true, false, textBottom = 600, rowTop = tvRowTop, room = 302, gap = 16, tv = true)
+        assertEquals(SubtitleLift.Place(0, hidden = false), place)
+    }
+
+    @Test
+    fun `with no room at all between the row and the centre buttons the lines give way`() {
+        val place = SubtitleLift.place(true, false, tvTextBottom, tvRowTop, room = 120, gap = 16, tv = true)
+        assertTrue(place.hidden)
+    }
+
+    @Test
+    fun `an open track picker keeps them showing, since it previews them`() {
+        val place = SubtitleLift.place(true, true, tvTextBottom, tvRowTop, room = 120, gap = 16, tv = true)
+        assertFalse(place.hidden)
+    }
+
+    @Test
+    fun `a phone's lines stay at the bottom when the row comes up (HX103)`() {
+        val place = SubtitleLift.place(true, false, textBottom = 1000, rowTop = 880, room = 400, gap = 16, tv = false)
+        assertEquals(SubtitleLift.Place(0, hidden = false), place)
+    }
+
+    @Test
+    fun `a phone's lines never fade or climb, even with no room under the centre buttons`() {
+        assertEquals(SubtitleLift.Place(0, hidden = false), SubtitleLift.place(true, false, 1000, 880, room = 0, gap = 16, tv = false))
+        assertEquals(SubtitleLift.Place(0, hidden = false), SubtitleLift.place(true, false, 1000, 880, room = null, gap = 16, tv = false))
+    }
+}

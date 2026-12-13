@@ -3,6 +3,7 @@ package com.tmplayer.online
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -59,6 +60,8 @@ class OnlineMetadataTest {
             now = { clock },
             sleep = { clock += it },
             language = { lang },
+            // The APIs' own answers here; MetaProxyTest covers the cache in front of them.
+            metaProxy = "",
         )
     }
 
@@ -156,7 +159,8 @@ class OnlineMetadataTest {
         http.on("graphql.anilist.co") { frieren }
         val q = query("[SubsPlease] Sousou no Frieren - 05 (1080p) [ABCD1234].mkv")
         assertTrue("fansub shapes read as anime", q.anime)
-        val info = (metadata().lookup(q) as MetaResult.Found).info
+        // The show alone: an episode's name is also asked for, from the episode guide (AnimeEpisodesTest).
+        val info = (metadata().lookup(q.showOnly()) as MetaResult.Found).info
         assertEquals(MetaProvider.AniList, info.provider)
         assertEquals("Frieren: Beyond Journey's End", info.title)
         assertEquals("An elf mage\noutlives her friends.", info.overview)
@@ -288,7 +292,7 @@ class OnlineMetadataTest {
 
     @Test
     fun aRefusedKeyTurnsTmdbOffButShowsStillComeFromTvMaze() = runBlocking {
-        http.on("themoviedb", code = 401) { """{"status_code":7,"status_message":"Invalid API key"}""" }
+        http.on("themoviedb", code = 401) { """{"status_code":7,"status_message":"Invalid API key: You must be granted a valid key.","success":false}""" }
         http.on("singlesearch/shows") { """{"id":9,"name":"Harbour Notes","premiered":"2021-01-01","summary":"By the sea."}""" }
         val online = metadata()
         assertEquals(MetaResult.Unavailable, online.lookup(query("Big.Buck.Bunny.2008.mkv")))
@@ -306,6 +310,20 @@ class OnlineMetadataTest {
         // The build's key is tried again after a day.
         online.setOwnKey("")
         assertEquals(TmdbState.AppKey, online.tmdbState())
+    }
+
+    @Test
+    fun aBlockPagesForbiddenIsNotARefusedKeyAndNothingIsKept() = runBlocking {
+        // A carrier's block page (Jio, 2026-12-07): a 403 in HTML, then the network lets TMDB through.
+        http.on("themoviedb", code = 403) { "<html><body>Blocked by your network</body></html>" }
+        val online = metadata()
+        assertEquals(MetaResult.Unavailable, online.lookup(query("Big.Buck.Bunny.2008.mkv")))
+        assertEquals(TmdbState.AppKey, online.tmdbState())
+        assertEquals("", online.store.now.refusedKey)
+        assertEquals(0L, online.cacheBytes())
+        http.rules.clear()
+        http.on("search/movie") { bunnySearch }
+        assertTrue(online.lookup(query("Big.Buck.Bunny.2008.mkv")) is MetaResult.Found)
     }
 
     @Test
@@ -436,7 +454,10 @@ class OnlineMetadataTest {
         http.on("search/movie") { bunnySearch.replace("A giant rabbit has had enough.", "Un conejo gigante.") }
         val info = (metadata(lang = "es").lookup(query("Big.Buck.Bunny.2008.mkv")) as MetaResult.Found).info
         assertEquals("Un conejo gigante.", info.overview)
-        assertEquals("es", info.language)
+        // Asked with a region, as TMDB wants: bare Spanish is es-MX here (the app's own es-419
+        // has no TMDB tag).
+        assertEquals("es-MX", info.language)
+        assertTrue(http.requests.all { "language=es-MX" in it.url || "language=" !in it.url })
         // The search, then the title in Spanish with its posters; no English call.
         assertEquals(2, http.requests.size)
         assertEquals(0, http.count("language=en-US"))
@@ -519,6 +540,25 @@ class OnlineMetadataTest {
     }
 
     @Test
+    fun theFilesAudioLanguagesArePartOfTheKeyOnlyWhenThereAreSome() {
+        val tamil = MetaQuery(title = "Idiot", year = 2022, languages = listOf("ta"))
+        val hindi = tamil.copy(languages = listOf("hi"))
+        val none = tamil.copy(languages = emptyList())
+        assertEquals("Film|idiot|2022||||en-US|ta", tamil.cacheKey("en-US"))
+        assertEquals("Film|idiot|2022||||ar+en|hi", hindi.cacheKey("ar"))
+        assertEquals("Film|idiot|2022||||en-US", none.cacheKey("en-US"))
+        assertNotEquals(tamil.cacheKey("en-US"), hindi.cacheKey("en-US"))
+    }
+
+    @Test
+    fun audioLanguagesInAnyOrderShareOneKey() {
+        val a = MetaQuery(title = "Idiot", year = 2022, languages = listOf("ta", "hi"))
+        val b = a.copy(languages = listOf("hi", "ta"))
+        assertEquals("Film|idiot|2022||||en-US|hi-ta", a.cacheKey("en-US"))
+        assertEquals(a.cacheKey("en-US"), b.cacheKey("en-US"))
+    }
+
+    @Test
     fun anEpisodeMissingInTheUiLanguageFallsBackToEnglish() = runBlocking {
         http.on("search/tv") { harbourSearch }
         http.on("episode/1?language=pt-BR") { """{"name":"","overview":"","still_path":null}""" }
@@ -538,11 +578,66 @@ class OnlineMetadataTest {
     }
 
     @Test
+    fun tmdbAlwaysGetsTheRegionalTag() {
+        val online = metadata()
+        // Bare Portuguese is Portugal's (Vaiana); Brazil's (Moana) needs the region.
+        assertEquals("pt-BR", online.tmdbLanguage("pt"))
+        assertEquals("pt-BR", online.tmdbLanguage("pt_br"))
+        assertEquals("pt-PT", online.tmdbLanguage("pt-PT"))
+        // TMDB has no es-419: the Latin American catalogue asks in Mexico's Spanish.
+        assertEquals("es-MX", online.tmdbLanguage("es-419"))
+        assertEquals("es-MX", online.tmdbLanguage("es"))
+        assertEquals("es-ES", online.tmdbLanguage("es-ES"))
+        assertEquals("zh-CN", online.tmdbLanguage("zh"))
+        assertEquals("zh-TW", online.tmdbLanguage("zh-Hant"))
+        assertEquals("zh-TW", online.tmdbLanguage("zh-TW"))
+        assertEquals("fr-CA", online.tmdbLanguage("fr_ca"))
+        assertEquals("de", online.tmdbLanguage("de"))
+        assertEquals("en-US", online.tmdbLanguage("en-GB"))
+    }
+
+    @Test
     fun answersAreKeptPerLanguage() = runBlocking {
         http.on("search/movie") { bunnySearch }
         metadata(lang = "en").lookup(query("Big.Buck.Bunny.2008.mkv"))
         metadata(lang = "es").lookup(query("Big.Buck.Bunny.2008.mkv"))
         assertEquals(2, http.count("search/movie"))
+    }
+
+    // ---- picking among results --------------------------------------------------------------
+
+    @Test
+    fun theExactTitleAndYearIsTakenOverTheFirstResult() = runBlocking {
+        http.on("search/movie") {
+            """{"results":[
+            {"id":1,"title":"Clap Clap","original_title":"Clap Clap","release_date":"2022-01-01","original_language":"en"},
+            {"id":2,"title":"Clap","original_title":"Clap","release_date":"2021-05-01","original_language":"en"},
+            {"id":3,"title":"Clap","original_title":"Clap","release_date":"2022-03-11","original_language":"te"}]}"""
+        }
+        val info = (metadata().lookup(query("Clap.2022.1080p.10bit.AMZN.WEBRip.Tamil-Hindi.DDP2.0.x265.HEVC.ESub-iP0OL.mkv")) as MetaResult.Found).info
+        assertEquals("3", info.id)
+    }
+
+    @Test
+    fun ofTwoTitlesOfOneNameAndYearTheOneInTheFilesLanguageIsTaken() = runBlocking {
+        http.on("search/movie") {
+            """{"results":[
+            {"id":10,"title":"Governor","original_title":"Governor","release_date":"2026-02-01","original_language":"en"},
+            {"id":11,"title":"Governor","original_title":"Governor","release_date":"2026-06-01","original_language":"hi"}]}"""
+        }
+        val info = (metadata().lookup(query("Governor (2026) Hindi 1080p WEB-DL x264 AAC.mkv")) as MetaResult.Found).info
+        assertEquals("11", info.id)
+    }
+
+    @Test
+    fun aNameWithNoEpisodeCodeIsFoundAsAShowWhenNoFilmMatches() = runBlocking {
+        http.on("search/movie") { """{"results":[]}""" }
+        http.on("search/tv") {
+            """{"results":[{"id":96648,"name":"Scam 1992","original_name":"Scam 1992","first_air_date":"2020-10-09","original_language":"hi"}]}"""
+        }
+        val info = (metadata().lookup(query("Scam 1992 (2020) Complete Hindi 720p WEB-DL.mkv")) as MetaResult.Found).info
+        assertEquals(MetaKind.Show, info.kind)
+        assertEquals("96648", info.id)
     }
 
     private companion object {

@@ -3,6 +3,7 @@ package com.tmplayer.desktop.os
 import com.tmplayer.platform.Logger
 import io.github.vinceglb.filekit.FileKit
 import io.github.vinceglb.filekit.dialogs.FileKitDialogSettings
+import io.github.vinceglb.filekit.dialogs.FileKitMode
 import io.github.vinceglb.filekit.dialogs.FileKitType
 import io.github.vinceglb.filekit.dialogs.openFilePicker
 import io.github.vinceglb.filekit.dialogs.openFileSaver
@@ -23,16 +24,46 @@ object FilePicker {
     suspend fun open(title: String, vararg extensions: String): File? {
         FolderPicker.ensureFileKit()
         val viaFileKit = runCatching {
-            FileKit.openFilePicker(type = FileKitType.File(extensions.toSet()), dialogSettings = FileKitDialogSettings(title = title))
+            FileKit.openFilePicker(type = FileKitType.File(extensions.toSet()), dialogSettings = FolderPicker.dialogSettings(title))
         }
         viaFileKit.exceptionOrNull()?.let { Logger.w(TAG, "The system file picker failed; using Swing's", it) }
-        if (viaFileKit.isSuccess) return viaFileKit.getOrNull()?.file
+        if (viaFileKit.isSuccess) return LongPaths.forIo(viaFileKit.getOrNull()?.file)
         return withContext(Dispatchers.Main) {
             val chooser = JFileChooser().apply {
                 dialogTitle = title
                 fileFilter = FileNameExtensionFilter(extensions.joinToString(), *extensions)
             }
-            if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) chooser.selectedFile else null
+            if (chooser.showOpenDialog(FolderPicker.parentWindow()) == JFileChooser.APPROVE_OPTION) LongPaths.forIo(chooser.selectedFile) else null
+        }
+    }
+
+    /**
+     * Up to [max] pictures (PNG, JPEG or WebP; whatever else the dialog lets through is read and refused
+     * later) the viewer picks, or an empty list when they cancelled. FileKit first, Swing's chooser where it fails.
+     */
+    suspend fun openImages(title: String, max: Int): List<File> {
+        FolderPicker.ensureFileKit()
+        val extensions = arrayOf("png", "jpg", "jpeg", "webp")
+        val viaFileKit = runCatching {
+            FileKit.openFilePicker(
+                type = FileKitType.File(extensions.toSet()),
+                mode = FileKitMode.Multiple(maxItems = max),
+                dialogSettings = FolderPicker.dialogSettings(title),
+            )
+        }
+        viaFileKit.exceptionOrNull()?.let { Logger.w(TAG, "The system file picker failed; using Swing's", it) }
+        if (viaFileKit.isSuccess) return viaFileKit.getOrNull().orEmpty().mapNotNull { LongPaths.forIo(it.file) }
+        return withContext(Dispatchers.Main) {
+            val chooser = JFileChooser().apply {
+                dialogTitle = title
+                isMultiSelectionEnabled = true
+                fileFilter = FileNameExtensionFilter(extensions.joinToString(), *extensions)
+            }
+            if (chooser.showOpenDialog(FolderPicker.parentWindow()) == JFileChooser.APPROVE_OPTION) {
+                chooser.selectedFiles.toList().mapNotNull { LongPaths.forIo(it) }
+            } else {
+                emptyList()
+            }
         }
     }
 
@@ -44,7 +75,7 @@ object FilePicker {
         FolderPicker.ensureFileKit()
         val base = suggestedName.removeSuffix(".$extension")
         val viaFileKit = runCatching {
-            FileKit.openFileSaver(suggestedName = base, extension = extension, dialogSettings = FileKitDialogSettings(title = title))
+            FileKit.openFileSaver(suggestedName = base, extension = extension, dialogSettings = FolderPicker.dialogSettings(title))
         }
         viaFileKit.exceptionOrNull()?.let { Logger.w(TAG, "The system save dialog failed; using Swing's", it) }
         val picked = if (viaFileKit.isSuccess) {
@@ -55,10 +86,11 @@ object FilePicker {
                     dialogTitle = title
                     selectedFile = File(currentDirectory, "$base.$extension")
                 }
-                if (chooser.showSaveDialog(null) == JFileChooser.APPROVE_OPTION) chooser.selectedFile else null
+                if (chooser.showSaveDialog(FolderPicker.parentWindow()) == JFileChooser.APPROVE_OPTION) chooser.selectedFile else null
             }
         }
         return picked?.let { if (it.name.endsWith(".$extension")) it else File(it.parentFile, "${it.name}.$extension") }
+            ?.let { LongPaths.forIo(it) }
     }
 
     private const val TAG = "FilePicker"

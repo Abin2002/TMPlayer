@@ -25,17 +25,21 @@ interface StreamBytes {
     fun read(position: Long, buffer: ByteArray, offset: Int, length: Int): Int
 
     /**
-     * Brings [length] bytes at [offset] down now and hands them back, or null when that did not
-     * work out. The download is pointed at that range while it runs, so the caller holds every
-     * other waiting read back until this returns.
-     */
-    suspend fun fetch(offset: Long, length: Int): ByteArray?
-
-    /**
      * A wait at [position] gave up: asks whatever fetches the bytes for them again from there,
      * for a reader that tries once more (the cast server's). Nothing for bytes on the disk.
      */
     suspend fun askAgain(position: Long) = Unit
+
+    /**
+     * Reads up to [length] bytes at [position] only if they are on the disk already, wherever the
+     * download is: 0 when they are not. Never moves the download, never waits on the network: for
+     * the scrub preview's second decoder ([DiskOnlyInput]), which must not take the playing
+     * video's bandwidth or move its range.
+     */
+    suspend fun readOnDisk(position: Long, buffer: ByteArray, offset: Int, length: Int): Int {
+        val here = cachedAvailable(position) ?: return 0
+        return read(position, buffer, offset, minOf(length.toLong(), here).toInt())
+    }
 
     /** Stops listening. Reads after this are not expected. */
     fun close()

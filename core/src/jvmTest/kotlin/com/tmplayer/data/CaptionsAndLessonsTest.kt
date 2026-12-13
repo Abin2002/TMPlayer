@@ -54,6 +54,23 @@ class CaptionsAndLessonsTest {
     }
 
     @Test
+    fun `an overview drops the file's own facts and keeps the poster's words`() {
+        val name = "Pulimada.1080P.10bit.Web.Dl.Dolby.hevc.mkv"
+        assertNull(MediaText.overviewOf("FILE NAME : Pulimada 1080P 10bit Web Dl Dolby hevc mkv", name, "Pulimada"))
+        assertNull(MediaText.overviewOf("📁 File Name: x\n💾 Size: 1.4 GB\nQuality - 1080p\nAudio = Malayalam\nJoin @movies_hub", name, "x"))
+        assertNull(MediaText.overviewOf("Pulimada 1080P 10bit Web Dl Dolby hevc", name, "Pulimada"))
+        assertNull(MediaText.overviewOf("Pulimada", name, "Pulimada"))
+        assertNull(MediaText.overviewOf("", name, "Pulimada"))
+        assertNull(MediaText.overviewOf(null, null, null))
+        assertEquals(
+            "A police officer goes missing in the hills.",
+            MediaText.overviewOf("FILE NAME : $name\nA police officer goes missing in the hills.\nSize : 2 GB", name, "Pulimada"),
+        )
+        assertEquals("Two brothers - one good, one bad", MediaText.overviewOf("Two brothers - one good, one bad", name, "Pulimada"))
+        assertEquals("Story: a road trip", MediaText.overviewOf("Story: a road trip", name, "Pulimada"))
+    }
+
+    @Test
     fun `a line on most posts is not shown under each`() {
         val items = (1..5).map { video("Lesson.$it.mp4", "Lesson $it notes\nNew every Friday") }
         val repeated = MediaMapper.repeatedCaptionLines(items)
@@ -143,6 +160,27 @@ class CaptionsAndLessonsTest {
     fun `a sequel under a longer name stays its own show`() {
         val first = (1..3).map { video("Harbour.Notes.S01E0$it.mkv") }
         val sequel = (1..3).map { video("Harbour.Notes.New.Tides.S02E0$it.mkv") }
+        assertEquals(2, SeriesShelf.arrange(first + sequel).filterIsInstance<ShelfEntry.Show>().size)
+    }
+
+    @Test
+    fun `shows whose names start alike and whose numbers overlap stay apart by year`() {
+        // The real shape of one chat: every show has an S01E01, so numbers alone folded all four into "Ben 10".
+        val classic = (1..13).map { video("Ben 10 (2005) - S01E%02d - Classic ${it} [480p x264 AAC].mp4".format(it)) }
+        val force = (1..13).map { video("Ben_10_Alien_Force_2008_S01E%02d_Force_${it}_480p_x264_AAC.mp4".format(it)) }
+        val omni = (1..10).map { video("Ben_10_Omniverse_2012_S01E%02d_Omni_${it}_404p_WEB_DL.mp4".format(it)) }
+        val shows = SeriesShelf.arrange(classic + force + omni).filterIsInstance<ShelfEntry.Show>()
+        assertEquals(listOf(13, 13, 10), shows.map { it.series.episodeCount }.sortedDescending())
+    }
+
+    @Test
+    fun `shows with no year stay apart where the same episode number has different names`() {
+        val first = listOf("Dogged Pursuit", "Handle With Care", "Radio Dazed").mapIndexed { i, name ->
+            video("Harbour_Notes_S01E0${i + 1}_${name.replace(' ', '_')}_480p.mp4")
+        }
+        val sequel = listOf("Darkstar Rising", "Alone Together", "Good Copy").mapIndexed { i, name ->
+            video("Harbour_Notes_Deep_Water_S01E0${i + 1}_${name.replace(' ', '_')}_480p.mp4")
+        }
         assertEquals(2, SeriesShelf.arrange(first + sequel).filterIsInstance<ShelfEntry.Show>().size)
     }
 

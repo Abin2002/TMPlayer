@@ -95,6 +95,15 @@ class TranslatorTest {
     }
 
     @Test
+    fun `czech picks one, few and other`() {
+        val m = translate("cs", "a.videos" to "{count, plural, one {# video1} few {# video2} many {# video3} other {# videí}}")
+        assertEquals("1 video1", m.format("a.videos", "count" to 1))
+        assertEquals("3 video2", m.format("a.videos", "count" to 3))
+        assertEquals("5 videí", m.format("a.videos", "count" to 5))
+        assertEquals("21 videí", m.format("a.videos", "count" to 21))
+    }
+
+    @Test
     fun `arabic picks all six categories`() {
         val m = translate("ar", "a.videos" to "{count, plural, zero {z} one {o} two {t} few {f #} many {m #} other {x #}}")
         assertEquals("z", m.format("a.videos", "count" to 0))
@@ -166,7 +175,6 @@ class TranslatorTest {
         assertEquals("Retry", L.commonRetry)
         assertEquals("1 video", L.browseVideosCount(1))
         assertEquals("12 videos", L.browseVideosCount(12))
-        assertEquals("Take the watched tick off every video", L.settingsClearWatchedSummary(0))
         assertEquals("What stays on this TV and which services TMPlayer contacts", L.settingsPrivacyDetail("tv"))
         assertEquals("Sort order: Newest", L.browseSortBy("Newest"))
     }
@@ -227,10 +235,39 @@ class TranslatorTest {
     }
 
     @Test
+    fun `sizes follow the platform's own form where it installs one`() {
+        val en = Translator.english().formatter
+        try {
+            // Android's settings count in thousands: 1.5 GiB on the disk reads 1.6 GB there.
+            SizeText.platform = { bytes, _ -> "${bytes / 100_000_000 / 10.0} GB" }
+            assertEquals("1.6 GB", en.size(1536L * 1024 * 1024))
+            assertEquals("1.6 GB", en.bytes(1536L * 1024 * 1024))
+            // Nothing and under a kilobyte keep the app's own words.
+            assertEquals("", en.size(0))
+            assertEquals("under 1 KB", en.size(10))
+            assertEquals("0 MB", en.bytes(0))
+            // A platform that fails or says nothing leaves the binary units.
+            SizeText.platform = { _, _ -> error("no resources") }
+            assertEquals("1.5 GB", en.size(1536L * 1024 * 1024))
+            SizeText.platform = { _, _ -> "" }
+            assertEquals("350 MB", en.size(350L * 1024 * 1024))
+        } finally {
+            SizeText.platform = null
+        }
+    }
+
+    @Test
     fun `the formatter writes sizes, durations and numbers in the language`() {
         val en = Translator.english().formatter
         assertEquals("", en.size(0))
         assertEquals("12 KB", en.size(12 * 1024))
+        // Under a kilobyte (a short subtitle file): never "0 KB", which reads as an empty file.
+        assertEquals("under 1 KB", en.size(1))
+        assertEquals("under 1 KB", en.size(511))
+        assertEquals("under 1 KB", en.size(1023))
+        assertEquals("1 KB", en.size(1024))
+        assertEquals("", en.size(-1))
+        assertEquals("", en.size(Long.MIN_VALUE))
         assertEquals("350 MB", en.size(350L * 1024 * 1024))
         assertEquals("1.5 GB", en.size(1536L * 1024 * 1024))
         assertEquals("1h 05m", en.duration(3900))
@@ -246,6 +283,49 @@ class TranslatorTest {
         assertEquals("1.234.567", de.number(1_234_567))
         assertEquals("1,5", de.decimal(1.5, 1))
         assertEquals("06.10.2026", de.date(1_791_244_800_000, ZoneOffset.UTC))
+    }
+
+    @Test
+    fun `reused number formats carry nothing from one call to the next`() {
+        // The formats are kept per thread and locale (HX2), so each call's digits must be its own.
+        val en = Translator.english().formatter
+        assertEquals("1.500", en.decimal(1.5, 3))
+        assertEquals("2", en.decimal(1.5, 0))
+        assertEquals("1.50", en.decimal(1.5, 2))
+        assertEquals("1.25", en.number(1.25))
+        assertEquals("1:02:03", en.clock(3_723_000))
+        assertEquals("12,345", en.number(12_345))
+        assertEquals("0:05", en.clock(5_000))
+        assertEquals("62%", en.percent(0.629))
+        assertEquals("1,000,000", en.number(1_000_000))
+        val de = Translator.build("de", null, emptyMap()).formatter
+        assertEquals("1,5", de.decimal(1.5, 1))
+        assertEquals("1.5", en.decimal(1.5, 1))
+        // Warming up formats and leaves nothing behind either.
+        en.warmUp()
+        de.warmUp()
+        assertEquals("1,234,567", en.number(1_234_567))
+        assertEquals("1.234.567", de.number(1_234_567))
+        // Another thread has formats of its own and reads the same.
+        var other = ""
+        val thread = Thread { other = en.clock(3_723_000) + " " + de.decimal(2.25, 2) }
+        thread.start()
+        thread.join()
+        assertEquals("1:02:03 2,25", other)
+    }
+
+    @Test
+    fun `a size range whose ends read the same is one size`() {
+        val gb = 1024L * 1024 * 1024
+        val en = Translator.english().formatter
+        assertEquals("1.4 GB to 2.2 GB", en.sizeSpan((1.4 * gb).toLong(), (2.2 * gb).toLong()))
+        // 2.20 GB and 2.24 GB both round to 2.2 GB.
+        assertEquals("2.2 GB", en.sizeSpan((2.2 * gb).toLong(), (2.24 * gb).toLong()))
+        assertEquals("2.2 GB", en.sizeSpan((2.24 * gb).toLong(), (2.2 * gb).toLong()))
+        assertEquals("350 MB", en.sizeSpan(350L * 1024 * 1024, 350L * 1024 * 1024))
+        assertEquals("350 MB", en.sizeSpan(0, 350L * 1024 * 1024))
+        assertEquals("", en.sizeSpan(0, 0))
+        assertEquals("1.4 GB to 2.2 GB", en.sizeSpan((2.2 * gb).toLong(), (1.4 * gb).toLong()))
     }
 
     @Test

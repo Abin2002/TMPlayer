@@ -1,0 +1,60 @@
+# Weekly update pull requests (audit M2, 2026-12-07). The workflows pin every action by commit SHA
+# with its tag in a comment; Dependabot moves both together. Each ecosystem's updates come as one
+# grouped pull request, so a week brings a handful, not dozens.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    # The workflows, and the composite actions they share.
+    directories: ["/", "/.github/actions/*"]
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+
+  - package-ecosystem: gradle
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      gradle:
+        patterns: ["*"]
+        update-types: [minor, patch]
+    ignore:
+      # Cast 23 needs minSdk 24, the app is on 23 (2026-12-09).
+      - dependency-name: "com.google.android.gms:play-services-cast-framework"
+        update-types: ["version-update:semver-major"]
+      # 0.19 breaks the decoder tests (DecoderChoiceTest, PcmOnlyOutputProviderTest); look before bumping.
+      - dependency-name: "io.github.anilbeesetti:nextlib-media3ext"
+        versions: [">=0.19"]
+
+  - package-ecosystem: npm
+    directory: /webapp
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      webapp:
+        patterns: ["*"]
+        update-types: [minor, patch]
+    ignore:
+      # Solid 2 needs a new Vite plugin and app changes: a migration of its own (2026-12-09).
+      - dependency-name: "solid-js"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@solidjs/router"
+        update-types: ["version-update:semver-major"]
+
+  - package-ecosystem: npm
+    directory: /site
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      site:
+        patterns: ["*"]
+        update-types: [minor, patch]
+    ignore:
+      # astro check does not support TypeScript 7 yet (2026-12-09).
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]

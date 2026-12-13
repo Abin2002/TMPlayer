@@ -6,6 +6,7 @@ import com.sun.jna.WString
 import com.sun.jna.win32.StdCallLibrary
 import com.tmplayer.desktop.os.NativeInventory
 import com.tmplayer.desktop.os.OsInfo
+import com.tmplayer.desktop.player.MediampSkikoLink
 import com.tmplayer.desktop.player.MpvNatives
 import com.tmplayer.i18n.Icu
 import com.tmplayer.i18n.Languages
@@ -15,7 +16,8 @@ import java.io.File
 
 /**
  * `TMPlayer --self-test`: loads every native library the app depends on and every UI language's
- * catalog, prints what it found and exits 0, or 1 if anything failed to load. No window, no Telegram account, no network.
+ * catalog, links every class of the app's own code with the verifier on ([ClassLinkCheck]), prints
+ * what it found and exits 0, or 1 if anything failed to load. No window, no Telegram account, no network.
  *
  * CI runs it against the packaged app (the Linux app image, the AppImage, the Flatpak, the
  * installed MSI and the portable zip), so a release can never ship an installer whose natives do
@@ -56,14 +58,17 @@ object SelfTest {
         step("libmpv") { mpvVersions() }
         step("jna") { "${Native.VERSION}, native ${Native.VERSION_NATIVE}, pointer size ${Native.POINTER_SIZE}" }
         step("i18n") { catalogs() }
+        step("classes") { linkClasses() }
         step("skiko") {
             org.jetbrains.skiko.Library.load()
             "loaded"
         }
+        // mediamp's picture path against this Skiko: a mismatch opens the player and dies on Play.
+        step("player surface") { MediampSkikoLink.check() }
         NativeInventory.report().forEach { say("info $it") }
         say(if (failed == 0) "SELF-TEST PASSED" else "SELF-TEST FAILED ($failed)")
 
-        arg.substringAfter("=", "").takeIf { it.isNotBlank() }?.let { path ->
+        val _ = arg.substringAfter("=", "").takeIf { it.isNotBlank() }?.let { path ->
             runCatching { File(path).writeText(out.toString()) }
         }
         return if (failed == 0) 0 else 1
@@ -119,13 +124,26 @@ object SelfTest {
             val entries = Translator.parse(json)
             val stray = entries.keys - keys
             check(stray.isEmpty()) { "$tag has keys English does not: ${stray.take(3)}" }
-            entries.forEach { (key, text) -> runCatching { Icu.parse(text) }.getOrElse { throw IllegalStateException("$tag $key: ${it.message}") } }
+            entries.forEach { (key, text) -> val _ = runCatching { Icu.parse(text) }.getOrElse { throw IllegalStateException("$tag $key: ${it.message}") } }
             check(Translator.load(tag).tag == tag)
             "$tag ${entries.size}"
         }
         Translator.load(Languages.PSEUDO)
         return "${keys.size} English keys; ${present.size} of ${others.size} translations present" +
             present.joinToString(prefix = if (present.isEmpty()) "" else " (", postfix = if (present.isEmpty()) "" else ")")
+    }
+
+    /**
+     * Links every class of the app's own code in the packaged jars with the verifier on, so a
+     * class the JVM would refuse (HX1, 1.28.1's SeriesKt) fails here and not on a viewer's screen.
+     */
+    private fun linkClasses(): String {
+        val result = ClassLinkCheck.run()
+        check(result.passed) {
+            "${result.failures.size} of ${result.linked + result.failures.size} classes failed to link: " +
+                result.failures.take(5).joinToString("; ")
+        }
+        return "${result.linked} com.tmplayer classes linked from ${result.roots.joinToString { it.name }}"
     }
 
     private val VALUE = Regex(""""value"\s*:\s*"([^"]*)"""")

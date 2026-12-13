@@ -17,103 +17,6 @@ import okio.Path.Companion.toPath
 import java.io.File
 
 /**
- * A video the viewer has finished, or said they have.
- *
- * Carries the same description a [ResumeRecord] does, so the "Watched" list can open the player
- * without the chat it came from being loaded.
- */
-data class WatchedRecord(
-    val chatId: Long,
-    val messageId: Long,
-    val fileId: Int,
-    val title: String,
-    val chatTitle: String,
-    val sizeBytes: Long,
-    val durationSec: Int,
-    val watchedAt: Long,
-    /** True when the viewer pressed "Mark as watched", false when the player saw the end. */
-    val manual: Boolean,
-    /** The file's name and its caption's first line, as [ResumeRecord.fileName] keeps them; null on an older line. */
-    val fileName: String? = null,
-    val caption: String? = null,
-) {
-    val key: String get() = SettingsStore.progressKey(chatId, messageId)
-
-    fun toMediaItem(): MediaItem = MediaItem(
-        chatId = chatId,
-        messageId = messageId,
-        fileId = fileId,
-        title = title,
-        sizeBytes = sizeBytes,
-        durationSec = durationSec,
-        mimeType = "",
-        thumbnailFileId = 0,
-        miniThumbnail = null,
-        date = 0,
-        fileName = fileName ?: title,
-        caption = caption.orEmpty(),
-    )
-
-    internal fun encode(): String = listOf(
-        watchedAt.toString(),
-        if (manual) "m" else "a",
-        fileId.toString(),
-        title.replace(SEP, ' '),
-        chatTitle.replace(SEP, ' '),
-        sizeBytes.toString(),
-        durationSec.toString(),
-        // Appended: a build that reads seven fields reads this line as it always did.
-        fileName.orEmpty().replace(SEP, ' '),
-        caption.orEmpty().replace(SEP, ' '),
-    ).joinToString(SEP.toString())
-
-    companion object {
-        /** Unit separator, for the reason [ResumeRecord] uses it: titles contain everything else. */
-        private const val SEP = '\u001F'
-        private const val FIELDS = 7
-
-        fun of(item: MediaItem, chatTitle: String, watchedAt: Long, manual: Boolean) = WatchedRecord(
-            chatId = item.chatId,
-            messageId = item.messageId,
-            fileId = item.fileId,
-            title = item.title,
-            chatTitle = chatTitle,
-            sizeBytes = item.sizeBytes,
-            durationSec = item.durationSec,
-            watchedAt = watchedAt,
-            manual = manual,
-            fileName = item.fileName.ifBlank { null },
-            caption = item.caption.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() },
-        )
-
-        /** Rebuilds a record, or null for a line this build cannot trust. */
-        internal fun decode(ids: String, encoded: String?): WatchedRecord? {
-            if (encoded.isNullOrEmpty()) return null
-            val idParts = ids.split('_')
-            if (idParts.size != 2) return null
-            val chatId = idParts[0].toLongOrNull() ?: return null
-            val messageId = idParts[1].toLongOrNull() ?: return null
-            val parts = encoded.split(SEP)
-            // A later build may append fields; everything up to here still reads the same.
-            if (parts.size < FIELDS) return null
-            return WatchedRecord(
-                chatId = chatId,
-                messageId = messageId,
-                watchedAt = parts[0].toLongOrNull() ?: return null,
-                manual = parts[1] == "m",
-                fileId = parts[2].toIntOrNull() ?: 0,
-                title = parts[3],
-                chatTitle = parts[4],
-                sizeBytes = parts[5].toLongOrNull() ?: 0L,
-                durationSec = parts[6].toIntOrNull() ?: 0,
-                fileName = parts.getOrNull(7)?.takeIf { it.isNotBlank() },
-                caption = parts.getOrNull(8)?.takeIf { it.isNotBlank() },
-            )
-        }
-    }
-}
-
-/**
  * The local record of what has been watched to the end: TMPlayer's own small database for it.
  *
  * A file of its own rather than more keys in [SettingsStore]: this list grows with use and is read
@@ -131,6 +34,9 @@ class WatchedStore(private val store: DataStore<Preferences>) {
      * a video off it in the same write that ticks it. [clear] leaves it alone.
      */
     val watchLater: WatchLaterStore = WatchLaterStore(store)
+
+    /** The viewer's named lists (HX43), in this same file: see [ListsStore]. [clear] leaves them alone. */
+    val lists: ListsStore = ListsStore(store)
 
     private fun <T> read(transform: (Preferences) -> T): Flow<T> = store.data
         .map(transform)
@@ -163,15 +69,31 @@ class WatchedStore(private val store: DataStore<Preferences>) {
      * later card left behind for a copy would offer a finished video again.
      */
     suspend fun markWatched(record: WatchedRecord, copies: List<MediaItem> = emptyList()) {
+        var fresh = false
         store.edit { prefs ->
             val key = keyOf(record.chatId, record.messageId)
             val before = WatchedRecord.decode(record.key, prefs[key])
+            // Only a video not marked before is newly watched: a replay of one already watched,
+            // or leaving it past the end again, keeps its download (as the setting has always said).
+            fresh = before == null
             val kept = if (before?.manual == true && !record.manual) record.copy(manual = true) else record
             prefs[key] = kept.encode()
+            SyncRemovals.forgetWatched(prefs, record.key)
             prefs.remove(WatchLaterStore.keyOf(record.chatId, record.messageId))
             for (copy in copies) prefs.remove(WatchLaterStore.keyOf(copy.chatId, copy.messageId))
+            // An episode is watched as a whole: every other version of it shows watched too.
+            for (along in EpisodeVersions.markedAlong(kept, copies)) {
+                val alongKey = keyOf(along.chatId, along.messageId)
+                if (prefs[alongKey] == null) {
+                    prefs[alongKey] = along.encode()
+                    SyncRemovals.forgetWatched(prefs, along.key)
+                }
+            }
             evictOldest(prefs)
         }
+        // A mark made here, now, for the profile it was written for: what "Remove after
+        // watching" acts on, and nothing else is (HX88).
+        if (fresh) noteMarked(setOf(record.key))
         // The player saw it through to the end: a good moment, and a finished watch for the
         // support ladder. A manual mark is neither.
         if (!record.manual) SupportReminder.watchFinished(record.key)
@@ -183,16 +105,137 @@ class WatchedStore(private val store: DataStore<Preferences>) {
      */
     suspend fun markUnwatched(chatId: Long, messageId: Long, copies: List<MediaItem> = emptyList()) {
         store.edit { prefs ->
-            prefs.remove(keyOf(chatId, messageId))
-            for (copy in copies) prefs.remove(keyOf(copy.chatId, copy.messageId))
+            // Noted for resume on other devices, so their older copies of the marks go too.
+            for ((chat, message) in listOf(chatId to messageId) + copies.map { it.chatId to it.messageId }) {
+                if (prefs[keyOf(chat, message)] != null) SyncRemovals.watched(prefs, SettingsStore.progressKey(chat, message))
+                prefs.remove(keyOf(chat, message))
+            }
+            SyncRemovals.prune(prefs)
         }
+    }
+
+    /**
+     * [markUnwatched] for many videos in one edit (Undo of a show's or an episode's range of
+     * marks, HX108): one write for 500 episodes, each noted for resume on other devices, the
+     * removals pruned to their cap once after. Known cost: a removal note is written for each video
+     * even for a mark that never synced; pruned to the cap, so 5000 episodes cost nothing lasting.
+     */
+    suspend fun markUnwatchedMany(videos: Collection<Pair<Long, Long>>) {
+        if (videos.isEmpty()) return
+        store.edit { prefs ->
+            for ((chat, message) in videos.toSet()) {
+                if (prefs[keyOf(chat, message)] != null) SyncRemovals.watched(prefs, SettingsStore.progressKey(chat, message))
+                prefs.remove(keyOf(chat, message))
+            }
+            SyncRemovals.prune(prefs)
+        }
+    }
+
+    /** Which of the [ids] ([SettingsStore.progressKey]s) have a mark now, read in one go. */
+    suspend fun markedAmong(ids: Collection<String>): Set<String> {
+        if (ids.isEmpty()) return emptySet()
+        val prefs = store.data.first()
+        return ids.filterTo(HashSet()) { prefs[stringPreferencesKey(PREFIX + it)] != null }
+    }
+
+    /**
+     * Marks many videos watched by hand in one edit (a season or a whole show, HX20), each taken
+     * off Watch later as [markWatched] does, and every one of [copies] too. One write for a show of
+     * 500 episodes rather than 500, the cap applied once after.
+     */
+    suspend fun markAllWatched(records: List<WatchedRecord>, copies: List<MediaItem> = emptyList()) {
+        if (records.isEmpty()) return
+        val fresh = HashSet<String>()
+        val byKey = copies.groupBy { VideoCopies.keyOf(it) }
+        store.edit { prefs ->
+            fresh.clear()
+            for (record in records) {
+                val key = keyOf(record.chatId, record.messageId)
+                val before = WatchedRecord.decode(record.key, prefs[key])
+                // Already watched: kept as it was, so the Watched list keeps the day it was seen.
+                if (before == null) {
+                    prefs[key] = record.encode()
+                    SyncRemovals.forgetWatched(prefs, record.key)
+                    fresh += record.key
+                }
+                prefs.remove(WatchLaterStore.keyOf(record.chatId, record.messageId))
+                // The versions of the episodes marked are marked with them (not told to Remove after watching).
+                for (along in EpisodeVersions.markedAlong(record, versionsOf(record, byKey))) {
+                    val alongKey = keyOf(along.chatId, along.messageId)
+                    if (prefs[alongKey] == null) {
+                        prefs[alongKey] = along.encode()
+                        SyncRemovals.forgetWatched(prefs, along.key)
+                    }
+                }
+            }
+            for (copy in copies) prefs.remove(WatchLaterStore.keyOf(copy.chatId, copy.messageId))
+            evictOldest(prefs)
+        }
+        noteMarked(fresh)
+    }
+
+    /** The copies read as the same video as [record], with [record]'s own post among them: what [EpisodeVersions.markedAlong] needs. */
+    private fun versionsOf(record: WatchedRecord, byKey: Map<String?, List<MediaItem>>): List<MediaItem> {
+        val key = VideoCopies.keyOf(record.toMediaItem()) ?: return emptyList()
+        val same = byKey[key] ?: return emptyList()
+        return same + record.toMediaItem()
+    }
+
+    /**
+     * Tells [WatchedMarks] of new marks, for the profile they were written for: the writing
+     * coroutine's owner, or the profile open now; none when that owner is no longer open (its
+     * write was dropped).
+     */
+    private suspend fun noteMarked(keys: Set<String>) {
+        val owner = kotlinx.coroutines.currentCoroutineContext()[AccountOwner]?.stamp ?: Accounts.stamp
+        if (owner == Accounts.stamp) WatchedMarks.marked(keys.toSet(), owner)
     }
 
     /** Empties the list. Keys are collected first: the map cannot be walked while it is written. */
     suspend fun clear() {
         store.edit { prefs ->
             val doomed = prefs.asMap().keys.filter { it.name.startsWith(PREFIX) }
-            for (key in doomed) prefs.remove(key)
+            val at = System.currentTimeMillis()
+            for (key in doomed) {
+                prefs.remove(key)
+                SyncRemovals.watched(prefs, key.name.removePrefix(PREFIX), at)
+            }
+            SyncRemovals.prune(prefs, at)
+        }
+    }
+
+    /**
+     * Remove from history for the marks of [ids] ([SettingsStore.progressKey]s): taken off in one
+     * edit and handed back, for Undo ([putBackMarks]). An id without a mark is skipped.
+     */
+    suspend fun takeMarks(ids: Collection<String>): List<WatchedRecord> {
+        if (ids.isEmpty()) return emptyList()
+        val taken = ArrayList<WatchedRecord>()
+        store.edit { prefs ->
+            for (id in ids.toSet()) {
+                val key = stringPreferencesKey(PREFIX + id)
+                val record = WatchedRecord.decode(id, prefs[key])
+                if (prefs[key] != null) {
+                    prefs.remove(key)
+                    SyncRemovals.watched(prefs, id)
+                }
+                if (record != null) taken += record
+            }
+            SyncRemovals.prune(prefs)
+        }
+        return taken
+    }
+
+    /** Undo for [takeMarks]: each mark back as it was, unless the video was marked again since. */
+    suspend fun putBackMarks(records: List<WatchedRecord>) {
+        if (records.isEmpty()) return
+        store.edit { prefs ->
+            for (record in records) {
+                val key = keyOf(record.chatId, record.messageId)
+                if (prefs[key] == null) prefs[key] = record.encode()
+                SyncRemovals.forgetWatched(prefs, record.key)
+            }
+            evictOldest(prefs)
         }
     }
 
@@ -209,6 +252,69 @@ class WatchedStore(private val store: DataStore<Preferences>) {
             for ((name, value) in writes(now)) prefs.putRaw(name, value)
             evictOldest(prefs)
             watchLater.evictOldest(prefs)
+        }
+    }
+
+    /**
+     * What resume on other devices ([ResumeSync]) takes in, in one edit, each entry checked again
+     * against the file as it is then: a mark made or a line saved here while the sync ran is never
+     * overwritten by an older one, and nothing goes that is newer here than the removal.
+     * Returns how many entries changed.
+     */
+    suspend fun applySync(apply: SyncApply): Int {
+        var changed = 0
+        store.edit { prefs ->
+            for (record in apply.watchedIn) {
+                val key = keyOf(record.chatId, record.messageId)
+                val mine = WatchedRecord.decode(record.key, prefs[key])
+                if (mine != null && mine.watchedAt > record.watchedAt) continue
+                if (mine != null && mine.watchedAt == record.watchedAt && (mine.manual || !record.manual)) continue
+                prefs[key] = (if (mine?.manual == true) record.copy(manual = true) else record).encode()
+                SyncRemovals.forgetWatched(prefs, record.key)
+                changed++
+            }
+            for ((id, at) in apply.watchedOut) {
+                val key = stringPreferencesKey(PREFIX + id)
+                val mine = WatchedRecord.decode(id, prefs[key]) ?: continue
+                if (mine.watchedAt >= at) continue
+                prefs.remove(key)
+                changed++
+            }
+            changed += watchLater.applySync(prefs, apply)
+            evictOldest(prefs)
+            watchLater.evictOldest(prefs)
+        }
+        return changed
+    }
+
+    /** Marks and Watch later lines that came from another device without this device's file id, at most [limit]. */
+    suspend fun withoutFile(limit: Int): List<Pair<Long, Long>> {
+        val prefs = store.data.first()
+        val marks = decodeAll(prefs).filter { it.fileId <= 0 }.sortedByDescending { it.watchedAt }.map { it.chatId to it.messageId }
+        val later = watchLater.withoutFile(prefs)
+        return (later + marks).distinct().take(limit)
+    }
+
+    /**
+     * Gives entries that came without a file id ([withoutFile]) this device's own, read from the
+     * message, with its title and chat name where the entry had none.
+     */
+    suspend fun healFiles(found: Map<String, Pair<MediaItem, String>>) {
+        if (found.isEmpty()) return
+        store.edit { prefs ->
+            for ((id, pair) in found) {
+                val (item, chatTitle) = pair
+                val key = stringPreferencesKey(PREFIX + id)
+                val mine = WatchedRecord.decode(id, prefs[key]) ?: continue
+                if (mine.fileId > 0 || item.fileId <= 0) continue
+                prefs[key] = mine.copy(
+                    fileId = item.fileId,
+                    title = mine.title.ifBlank { item.title },
+                    chatTitle = mine.chatTitle.ifBlank { chatTitle },
+                    fileName = mine.fileName ?: item.fileName.ifBlank { null },
+                ).encode()
+            }
+            watchLater.healFiles(prefs, found)
         }
     }
 
@@ -245,6 +351,6 @@ class WatchedStore(private val store: DataStore<Preferences>) {
 
         /** Opens the store at [file]. Call once per process and share the result. */
         fun openDataStore(file: File): DataStore<Preferences> =
-            PreferenceDataStoreFactory.createWithPath(produceFile = { file.absolutePath.toPath() })
+            AccountScopedDataStore.opened(openSafeDataStore(file), AccountScopedDataStore.ALL_ACCOUNT)
     }
 }

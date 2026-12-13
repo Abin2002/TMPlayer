@@ -1,6 +1,6 @@
 package com.tmplayer.ui.components
 
-import androidx.compose.animation.Crossfade
+import com.tmplayer.ui.theme.tileFootScrim
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -9,13 +9,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -37,14 +33,16 @@ import kotlinx.coroutines.withContext
 /**
  * The picture on a film's or a show's 2:3 poster card, by the best thing there is:
  *
- * 1. the online poster, when posters and overviews are on and the providers know the title;
+ * 1. the online poster, when posters and overviews are on and the providers know the title (one
+ *    already on this device spares the Telegram thumbnail's download);
  * 2. a portrait Telegram thumbnail, which fills the card as it is;
- * 3. a landscape thumbnail, shown whole across the upper middle of the card over a soft field of
- *    the same picture ([Thumbnails.backdrop], a 32 px decode stretched, no blur call) with the
- *    tile's foot scrim, so nothing of the frame is cropped away to make it tall, and the film's
- *    name set in full in the space under it, so a film no provider recognised still reads as a
- *    poster rather than a frame with an empty band under it;
- * 4. the file's [GeneratedCover], when there is no picture at all.
+ * 3. a landscape thumbnail, cropped to fill the card same as a portrait one. No name is set on
+ *    it: every card that wears this art writes the name under it, and the same words on the
+ *    picture as well read twice (user, 2026-10-21);
+ * 4. the file's [GeneratedCover], when there is no picture at all. That one keeps the name the
+ *    caller's [cover] carries, since the cover is the picture there: a gradient with nothing on it
+ *    reads as a card that failed to load. A caller that writes the name beside a small poster
+ *    hands a cover with a blank title.
  *
  * The caller clips and sizes it; [posterUrl] is the online poster's address, or null.
  */
@@ -56,20 +54,73 @@ fun PosterArt(
     posterUrl: String?,
     modifier: Modifier = Modifier,
     compactCover: Boolean = false,
-    /** The name set under a landscape picture; the cover's own title unless told otherwise. */
-    title: String = cover.title,
+    /** False when the caller writes the name beside or under the poster: see [MediaArt]. */
+    showCoverTitle: Boolean = true,
+    /**
+     * True while the lookup that may give [posterUrl] is still on its way. A television waits for
+     * it before fetching the thumbnail, which a poster would only hide.
+     */
+    posterPending: Boolean = false,
+    /** Telegram's stable id of the picture ([com.tmplayer.data.MediaItem.thumbnailKey]), or empty: see [Thumbnails.full]. */
+    thumbnailKey: String = "",
 ) {
     // The inline preview first, off the composition thread, then the thumbnail when it arrives.
-    val mini by produceState<ImageBitmap?>(null, miniThumbnail) {
-        value = withContext(Dispatchers.Default) { Thumbnails.mini(miniThumbnail) }
+    // Decoding: nothing drawn yet, so the colour cover is not flashed for a frame under a preview
+    // about to land. [NoPreview] once there is none to decode.
+    val keep = LocalKeepThumbnails.current
+    var full by remember(thumbnailFileId, thumbnailKey) { mutableStateOf(Thumbnails.peekFull(thumbnailFileId, thumbnailKey)) }
+    // An uploader's advert on the cover ([PromoCovers]) and no online poster: the generated cover
+    // is drawn, and neither the preview nor the thumbnail is decoded or fetched. A poster, when
+    // there is one, is drawn over all of this as ever.
+    val promo = rememberIsPromoCover(miniThumbnail)
+    var mini by remember {
+        mutableStateOf<Any?>(if (miniThumbnail == null || miniThumbnail.isEmpty()) NoPreview else null)
     }
-    var full by remember(thumbnailFileId) { mutableStateOf(Thumbnails.peekFull(thumbnailFileId)) }
-    LaunchedEffect(thumbnailFileId) { if (full == null) full = Thumbnails.full(thumbnailFileId) }
-    val picture = full ?: mini
-    Box(modifier.background(Tone.surface)) {
-        Crossfade(targetState = picture, animationSpec = Motion.standard(), label = "posterPicture") { shown ->
+    // The bytes [mini] was decoded from. TDLib hands an equal but fresh array with every update of
+    // the message, and the effect restarts on the array itself: the same preview is not decoded and
+    // hashed again for it, and none is decoded while the sharp thumbnail covers it.
+    val miniSource = remember { PreviewSource() }
+    LaunchedEffect(miniThumbnail, promo) {
+        val bytes = miniThumbnail
+        if (bytes == null || bytes.isEmpty() || promo) {
+            if (mini == null) mini = NoPreview
+            return@LaunchedEffect
+        }
+        val decoded = mini != null && mini !== NoPreview
+        if (decoded && miniSource.bytes?.contentEquals(bytes) == true) return@LaunchedEffect
+        if (full != null) return@LaunchedEffect
+        val picture = withContext(Dispatchers.Default) { Thumbnails.mini(bytes) }
+        miniSource.bytes = bytes
+        mini = picture ?: NoPreview
+    }
+    // On a television the poster alone is fetched whenever there is one: the thumbnail's download
+    // and decode under it cost a stick as much again for a picture nobody sees. The preview holds
+    // the card meanwhile, and the thumbnail is fetched only when the poster cannot be had.
+    val tv = Motion.television
+    var posterFailed by remember(posterUrl) { mutableStateOf(false) }
+    LaunchedEffect(thumbnailFileId, thumbnailKey, posterUrl, posterPending, posterFailed, promo) {
+        if (full != null || promo) return@LaunchedEffect
+        // The viewer's own picture is on this device: Telegram's thumbnail is not fetched under it.
+        if (com.tmplayer.data.CustomPoster.isCustom(posterUrl) && !posterFailed) return@LaunchedEffect
+        // The provider's poster comes first: when it is on this device already, it is what the
+        // card shows, and the video's own thumbnail is not fetched from Telegram at all.
+        val online = com.tmplayer.online.OnlineMetadata.current
+        if (tv && online != null && !posterFailed && (posterUrl != null || posterPending)) return@LaunchedEffect
+        if (posterUrl != null && online != null && withContext(Dispatchers.IO) { online.hasImage(posterUrl) }) return@LaunchedEffect
+        full = Thumbnails.full(thumbnailFileId, thumbnailKey, keep)
+    }
+    val picture: Any? = if (promo) NoPreview else full ?: mini
+    // On a television, once the online poster is fully drawn it covers the card edge to edge: the
+    // surface and the preview under it are then left out, rather than drawn (and kept decoded)
+    // for nothing on every frame. Known at once for a poster already in memory.
+    var covered by remember(posterUrl) {
+        mutableStateOf(tv && posterUrl != null && Thumbnails.peekSharp(posterUrl, POSTER_WIDTH, POSTER_WIDTH) != null)
+    }
+    Box(if (covered) modifier else modifier.background(Tone.surface)) {
+        // Each better picture fades in over the one before ([FadeOver]), never through the surface.
+        if (picture != null && !covered) FadeOver(picture, Modifier.fillMaxSize()) { shown ->
             when {
-                shown == null -> GeneratedCover(cover, Modifier.fillMaxSize(), compact = compactCover)
+                shown !is ImageBitmap -> GeneratedCover(cover, Modifier.fillMaxSize(), compact = compactCover, showTitle = showCoverTitle)
                 shown.height >= shown.width -> Image(
                     shown,
                     contentDescription = null,
@@ -77,60 +128,42 @@ fun PosterArt(
                     filterQuality = Thumbnails.drawFilter,
                     modifier = Modifier.fillMaxSize(),
                 )
-                else -> WidePicture(shown, miniThumbnail, thumbnailFileId, title, compactCover)
+                else -> WidePicture(shown)
             }
         }
-        MetaPicture(posterUrl, Modifier.fillMaxSize(), maxWidth = POSTER_WIDTH)
+        MetaPicture(
+            posterUrl,
+            Modifier.fillMaxSize(),
+            maxWidth = POSTER_WIDTH,
+            onShown = if (tv) ({ covered = true }) else null,
+            onFailed = if (tv) ({ posterFailed = true }) else null,
+        )
     }
 }
 
-/** A landscape picture whole across a tall card, over a soft field of itself. */
+/** A landscape picture cropped to fill a tall card, same as a portrait one. */
 @Composable
-private fun WidePicture(picture: ImageBitmap, miniThumbnail: ByteArray?, thumbnailFileId: Int, title: String, compact: Boolean) {
-    val field by produceState<ImageBitmap?>(null, thumbnailFileId, miniThumbnail) {
-        value = Thumbnails.backdrop(thumbnailFileId, miniThumbnail)
-    }
+private fun WidePicture(picture: ImageBitmap) {
     Box(Modifier.fillMaxSize()) {
-        Image(
-            field ?: picture,
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            filterQuality = FilterQuality.Low,
-            modifier = Modifier.fillMaxSize(),
-        )
-        Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = FIELD_DIM)))
         Image(
             picture,
             contentDescription = null,
-            contentScale = ContentScale.Fit,
-            // Above the middle when there is a name to set under it.
-            alignment = if (title.isBlank()) Alignment.Center else PICTURE_RAISED,
+            contentScale = ContentScale.Crop,
             filterQuality = Thumbnails.drawFilter,
             modifier = Modifier.fillMaxSize(),
         )
-        Box(Modifier.fillMaxSize().background(Scrims.tileFoot))
-        if (title.isNotBlank()) {
-            Text(
-                title,
-                style = (if (compact) MaterialTheme.typography.labelLarge else MaterialTheme.typography.titleMedium)
-                    .copy(fontWeight = FontWeight.SemiBold, lineHeight = if (compact) 16.sp else 20.sp),
-                color = Color.White,
-                maxLines = if (compact) 3 else 4,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .fillMaxWidth()
-                    .padding(horizontal = if (compact) 8.dp else 12.dp, vertical = if (compact) 8.dp else 12.dp),
-            )
-        }
+        // The foot darkened as on every tile, for the progress line and a badge there.
+        Box(Modifier.fillMaxSize().tileFootScrim())
     }
 }
 
 /** The online poster's decode width: a card is at most about 180 dp wide. */
 private const val POSTER_WIDTH = 342
 
-/** Where a landscape picture sits on a poster that sets the name under it: a little above the middle. */
-private val PICTURE_RAISED = androidx.compose.ui.BiasAlignment(0f, -0.4f)
+/** No inline preview to show: the generated cover stands in. */
+private object NoPreview
 
-/** The soft field is dimmed so the sharp picture over it reads as the picture. */
-private const val FIELD_DIM = 0.3f
+/** The inline preview's bytes last decoded, held outside snapshot state: only compared, never drawn. */
+private class PreviewSource {
+    var bytes: ByteArray? = null
+}

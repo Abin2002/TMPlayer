@@ -1,0 +1,465 @@
+import { createEffect, createMemo, createResource, createSignal, For, onCleanup, Show, useContext } from 'solid-js'
+import { A, useNavigate } from '@solidjs/router'
+import { PlayCircleIcon, PlayIcon, StarIcon } from '@hugeicons/core-free-icons'
+import { Icon } from '../ui/Icon'
+import { resumes, settings, watchedTick } from '../store'
+import { hasOwnPoster, ownPosterUrl } from '../store/ownPoster'
+import { AskGate, useCardThumb, useOnScreen } from './cardAsk'
+import { coverBackground } from './cover'
+import { isPromoCover, useObservedCovers } from './promo'
+import { askOf, keptDetails, keptRating, loadBackdrop, loadPoster, posterSizeFor, type KeptDetails } from './posters'
+import { TmdbMark } from '../ui/TmdbMark'
+import { warmDataCentres, warmFile } from '../stream/reader'
+import { formatNumber, t } from '../i18n'
+import { form } from '../form'
+import { cardLayout, rowLayout, VirtualGrid } from '../ui/VirtualGrid'
+import { cleanCertification, cleanGenres, cleanRuntime, cleanStory, cleanYear, progressChip, scoreText } from '../ui/detailRow'
+import './detailRows.css'
+import { stableCards } from './stableCards'
+export { stableCards }
+import { cardMenu, rememberCard } from '../ui/CardMenu'
+import { placeSponsored, SponsoredCard } from './Sponsored'
+import type { SponsoredItem, Storyboard, Tile, VideoItem } from '../tg/types'
+import { TilePreview } from './TilePreview'
+import type { PosterAsk } from '../rules'
+import { dot } from '../ui/dot'
+import { continueWords } from './continueWords'
+
+export function size(bytes: number): string {
+    if (bytes >= 1e9) return t('format.size_gb', { size: formatNumber(bytes / 1e9, { minimumFractionDigits: 1, maximumFractionDigits: 1 }) })
+    return t('format.size_mb', { size: formatNumber(Math.max(1, Math.round(bytes / 1e6))) })
+}
+
+export function length(s: number): string {
+    if (!s) return ''
+    const h = Math.floor(s / 3600)
+    const m = Math.round((s % 3600) / 60)
+    return h ? `${h} h ${m} min` : `${Math.max(1, m)} min`
+}
+
+/** SeekMath.clock: 1:05, 1:02:03. */
+export function clock(seconds: number): string {
+    const s = Math.max(0, Math.floor(seconds))
+    const h = Math.floor(s / 3600)
+    const m = Math.floor((s % 3600) / 60)
+    const sec = String(s % 60).padStart(2, '0')
+    return h ? `${h}:${String(m).padStart(2, '0')}:${sec}` : `${m}:${sec}`
+}
+
+/** The app's short length: 24m, 1h 52m. */
+export function shortLength(seconds: number): string {
+    if (!seconds) return ''
+    const m = Math.max(1, Math.round(seconds / 60))
+    return m >= 60 ? t('format.hours_minutes', { hours: Math.floor(m / 60), minutes: m % 60 }) : t('format.minutes', { minutes: m })
+}
+
+export const watchPath = (v: Pick<VideoItem, 'chatId' | 'messageId'>) => `/watch/${v.chatId}/${v.messageId}`
+/** A video's page before it plays (the apps' detail), at `/video/<chat>/<message>`. */
+export const detailPath = (v: Pick<VideoItem, 'chatId' | 'messageId'>) => `/video/${v.chatId}/${v.messageId}`
+/**
+ * Where a card goes: its detail page, as the apps open a card (the TV's too, since the app's Open a
+ * video's page first is on by default); `direct` (Continue watching) plays at once. On a TV the
+ * remote's Play key plays any card at once (tv/focus.ts).
+ */
+const cardPath = (v: VideoItem, direct?: boolean) => (direct ? watchPath(v) : detailPath(v))
+
+/**
+ * The art of a portrait card, as the app draws a video's (MediaArt, PosterArt): the frame cropped
+ * to fill the 2:3 card (HX46: no letterbox over a blurred copy), on the title's cover gradient
+ * with a faint play mark in its middle until a picture is in, or where there is none. The name is
+ * written once, under the card (HX39), never on the art too. With posters on (Settings), TMDB's
+ * poster for the video's title fades in over all of that when there is one, as the app's
+ * PosterArt does. A lookup that fails, or posters turned off, leaves the thumbnail. On a desktop,
+ * a pointer over the card shows Play in the middle, which plays at once past the video's page
+ * (the desktop app's poster hover).
+ */
+export function CardArt(props: { own?: { chatId: number; messageId: number }; storyboard?: Storyboard | null; thumb: string | null; cover?: string | null; title: string; poster: PosterAsk | null; tile?: string; badge?: string | null; progress?: number; onPlay?: (e: MouseEvent) => void; bare?: boolean; onLooked?: () => void }) {
+    let el!: HTMLDivElement
+    const [src, setSrc] = createSignal<string | null>(null)
+    const [picture, setPicture] = createSignal<string | null>(null)
+    // Asked once the card is on screen (and its Home row has stayed there), taken back when it leaves (HX54).
+    // Not asked when it is an uploader's advert (promo.ts): the cover gradient stands in.
+    const { seen } = useCardThumb({ el: () => el, thumb: () => props.thumb, skip: () => isPromoCover(props.cover), open: useContext(AskGate), onUrl: setSrc })
+    createEffect(() => {
+        const ask = props.poster
+        // The picture the viewer chose for this video ("Fix this video"), kept in this browser: over TMDB's, and shown with posters off too.
+        const own = props.own
+        if (own && seen() && hasOwnPoster(own.chatId, own.messageId)) {
+            let live = true
+            void ownPosterUrl(own.chatId, own.messageId).then((url) => live && url && setPicture(url))
+            return onCleanup(() => (live = false))
+        }
+        if (!seen() || !ask || !settings().posters) return void setPicture(null)
+        let live = true
+        // The size the card is drawn at, so a phone's small cards take the lighter file.
+        const size = posterSizeFor(el.clientWidth)
+        againOnce(
+            () => loadPoster(ask, size),
+            (url) => {
+                if (!live) return
+                setPicture(url)
+                // The answer is kept by now: a detail row beside the art reads its story from it.
+                props.onLooked?.()
+            },
+            () => !live,
+        )
+        onCleanup(() => (live = false))
+    })
+    // The title's one score, only once its poster is up and only from what this browser keeps.
+    const [score, setScore] = createSignal<number | null>(null)
+    createEffect(() => {
+        const ask = props.poster
+        if (!picture() || !ask) return void setScore(null)
+        let live = true
+        keptRating(ask).then((r) => live && setScore(r), () => {})
+        onCleanup(() => (live = false))
+    })
+    return (
+        // The desktop's cover gradient for the title under everything, so a card waiting for its
+        // frame or poster, or one with neither, is never a grey box.
+        <div class="card-art" classList={{ posted: !!picture(), progressed: !!props.progress }} ref={el} title={picture() ? props.title : undefined} style={{ background: coverBackground(props.title) }}>
+            {/* Under the pictures, so it shows only on the bare cover (GeneratedCover's play mark). */}
+            <span class="card-mark" aria-hidden="true">
+                <Icon icon={PlayCircleIcon} size={56} />
+            </span>
+            <Show when={src() && !isPromoCover(props.cover)}>
+                <img class="card-thumb" src={src()!} alt="" decoding="async" width="320" height="180" />
+            </Show>
+            <Show when={picture()}>
+                <img class="card-poster" src={picture()!} alt="" decoding="async" width="300" height="450" />
+            </Show>
+            {/* Telegram's storyboard stepped through on a card pointed at or focused a moment (TP3), under the card's marks. */}
+            <TilePreview storyboard={props.storyboard} art={() => el} />
+            {/* The resolution pill (FormatBadge on a poster tile): 720p and up, only when known; text, not a control. */}
+            <Show when={props.tile && !props.bare}>
+                <span class="card-format">{props.tile}</span>
+            </Show>
+            {/* What the card is when it is not a plain video, from the app's rules: "5 parts", "ZIP". Top start, text, not a control. */}
+            <Show when={props.badge}>
+                <span class="card-part">{props.badge}</span>
+            </Show>
+            <Show when={score() && !props.bare}>
+                <span class="card-score" classList={{ lifted: !!props.progress }} role="img" aria-label={t('metadata.score_out_of_ten', { site: 'TMDB', score: score()! })}>
+                    <TmdbMark height={9} />
+                    {score()!.toFixed(1)}
+                </span>
+            </Show>
+            <Show when={props.progress}>
+                <div class="card-progress">
+                    <div style={{ width: `${Math.min(100, props.progress! * 100)}%` }} />
+                </div>
+            </Show>
+            <Show when={props.onPlay}>
+                {/* Shown by the stylesheet only on a desktop's hover; a span, since the card is a link already. */}
+                <span class="card-hover" aria-hidden="true">
+                    <span class="card-play" title={t('common.play')} onClick={(e) => props.onPlay!(e)}>
+                        <Icon icon={PlayIcon} size={24} />
+                    </span>
+                </span>
+            </Show>
+        </div>
+    )
+}
+
+/**
+ * A card's picture asked again once, a few seconds after a failed ask: the first cards on Home are
+ * asked while the connection is still coming up, and one lost answer then left them on their cover
+ * for good (HX18). A second failure leaves the cover, as a missing picture does.
+ */
+const AGAIN_MS = 4_000
+function againOnce<T>(ask: () => Promise<T>, done: (value: T) => void, stopped: () => boolean) {
+    ask().then(done, () => {
+        window.setTimeout(() => {
+            if (!stopped()) ask().then((v) => !stopped() && done(v), () => {})
+        }, AGAIN_MS)
+    })
+}
+
+/** One portrait card: what it is called, what it plays and its line of facts. */
+export interface CardData {
+    key: string
+    title: string
+    item: VideoItem
+    facts: string
+    /** How many versions the card stands for (HX38): the same count its page lists. */
+    versions?: number
+    /** The mark over the picture's top start corner for a video cut into parts or kept in an archive. */
+    badge?: string | null
+    /** The chat the video is in, where cards come from several (a detail row names it). */
+    chat?: string
+    /** A show's tile: its menu has no Rename (a title belongs to one video, renamed from its own page). */
+    show?: boolean
+}
+
+
+/** A video on its own: its chat (where cards come from several), size and length. */
+export function videoCard(v: VideoItem, showChat = true): CardData {
+    return { key: v.key, title: v.title, item: v, facts: [showChat ? v.chat : '', size(v.size), length(v.duration)].filter(Boolean).join(dot), ...(showChat && v.chat ? { chat: v.chat } : {}) }
+}
+
+/** A tile of a shelf: a show with its seasons and episodes, or a file with its parts; `showChat` where cards come from several chats. */
+export function tileCard(tile: Tile, showChat = false): CardData {
+    const v = tile.item
+    const facts =
+        tile.kind === 'show'
+            ? t('series.summary', { seasons: tile.seasons, episodes: tile.episodes })
+            : [
+                  showChat ? v.chat : '',
+                  tile.parts > 1 ? t('grid.parts_count', { count: tile.parts }) : size(v.size),
+                  length(v.duration),
+                  // One count with the page's list of copies (VideoCopies.versionCount): the same file posted twice counts once.
+                  tile.versions > 1 ? t('detail.versions', { count: tile.versions }) : '',
+              ]
+                  .filter(Boolean)
+                  .join(dot)
+    return { key: tile.key, title: tile.title, item: v, facts, ...(showChat && v.chat ? { chat: v.chat } : {}), versions: tile.kind === 'file' ? tile.versions : 1, badge: tile.badge ?? null, ...(tile.kind === 'show' ? { show: true } : {}) }
+}
+
+/** Where each video was left, for the line on its card. */
+export function useProgress(): (v: VideoItem) => number | undefined {
+    const [left] = createResource(() => ({ tick: watchedTick() }), async () => new Map((await resumes()).map((r) => [`${r.chatId}:${r.messageId}`, r])))
+    return (v: VideoItem) => {
+        const r = left()?.get(`${v.chatId}:${v.messageId}`)
+        const total = r?.length || v.duration
+        return r && total ? r.position / total : undefined
+    }
+}
+
+// A card pointed at for 250 ms, focused, or pressed starts fetching its file's head and tail.
+let hoverTimer = 0
+const intent = (v: VideoItem) => {
+    clearTimeout(hoverTimer)
+    hoverTimer = window.setTimeout(() => warmFile(v), 250)
+}
+
+/** What every card's link does: warm the file on intent, keep the video it stands for for the page it opens. */
+function cardLink(item: VideoItem, direct?: boolean, replace?: boolean, history?: boolean, versions?: number, shown?: string | null) {
+    return {
+        // The right click and long press menu on every card. A TV remote has no pointer, but its hold of OK and its
+        // context key dispatch the same contextmenu event (tv/focus.ts), so the menu opens there too (WP-14).
+        ...cardMenu(item, !!history, versions ?? 1, shown),
+        href: cardPath(item, direct),
+        state: { video: item },
+        replace,
+        onPointerEnter: () => intent(item),
+        onPointerLeave: () => clearTimeout(hoverTimer),
+        onFocus: (e: FocusEvent) => {
+            intent(item)
+            // The card the grid header's Options button acts on (a TV only).
+            if (form() === 'tv') rememberCard(item, !!history, versions ?? 1, shown === undefined ? item.name : shown, e.currentTarget as HTMLElement)
+        },
+        // A touch may be the start of a scroll: the watch page warms the file once it opens.
+        onPointerDown: (e: PointerEvent) => e.pointerType === 'mouse' && warmFile(item),
+    }
+}
+
+/** One portrait card, which opens the video's page (or plays it, from Continue watching). */
+export function Card(props: { card: CardData; progress?: number; replace?: boolean; direct?: boolean; history?: boolean }) {
+    const navigate = useNavigate()
+    // The hover's Play: plays at once, past the video's page, as a double click does in the desktop app.
+    const play = (e: MouseEvent) => {
+        e.preventDefault()
+        e.stopPropagation()
+        navigate(watchPath(props.card.item), { state: { video: props.card.item } })
+    }
+    return (
+        <A class="card" {...cardLink(props.card.item, props.direct, props.replace, props.history, props.card.versions, props.card.show ? null : props.card.title)}>
+            <CardArt own={props.card.item} storyboard={props.card.item.storyboard} thumb={props.card.item.thumb} cover={props.card.item.cover} title={props.card.title} poster={askOf(props.card.item)} tile={props.card.item.tile} badge={props.card.badge} progress={props.progress} onPlay={play} />
+            {/* Under the card, as the apps write it (two lines kept, so the facts line up along a row). */}
+            <div class="card-name">{props.card.title}</div>
+            <div class="card-facts">{props.card.facts}</div>
+        </A>
+    )
+}
+
+/**
+ * One video as a row (the Details layout, the apps' DetailRow): the 2:3 picture at a fixed width, the
+ * name, then one line of year, length, age rating and genres with the score, a two-line story, and
+ * chips for quality, size, copies and where it was left; Play beside it plays at once. The row opens
+ * the video's page as a card does, and its menu is the card's. The words come only from what this
+ * browser keeps of the title's answer (never one lookup per row), so a video with no match is
+ * its cleaned name, size, length and quality, with no gap where a story would be.
+ */
+export function DetailCard(props: { card: CardData; progress?: number; replace?: boolean; direct?: boolean; history?: boolean }) {
+    let el!: HTMLDivElement
+    const [kept, setKept] = createSignal<KeptDetails | null>(null)
+    const [looked, setLooked] = createSignal(0)
+    const onScreen = useOnScreen(() => el)
+    createEffect(() => {
+        const ask = askOf(props.card.item)
+        looked()
+        if (!onScreen() || !ask || !settings().posters) return void setKept(null)
+        let live = true
+        keptDetails(ask).then((d) => live && setKept(d), () => {})
+        onCleanup(() => (live = false))
+    })
+    const item = () => props.card.item
+    const title = () => props.card.title.trim() || t('grid.row_untitled')
+    const year = () => cleanYear(kept()?.year) ?? cleanYear(item().poster?.year)
+    const score = () => scoreText(kept()?.rating)
+    const story = () => cleanStory(kept()?.overview)
+    const runtime = () => {
+        const m = cleanRuntime(kept()?.runtime)
+        return m ? shortLength(m * 60) : ''
+    }
+    const info = () => [year(), runtime(), cleanCertification(kept()?.certification), cleanGenres(kept()?.genres).join(', ')].filter(Boolean).join(dot)
+    const stopped = () => progressChip(props.progress)
+    const progressText = () => {
+        const p = stopped()
+        if (p.kind === 'watched') return t('common.watched')
+        if (p.kind !== 'left') return ''
+        return item().duration > 0 ? t('grid.stopped_at', { time: clock((props.progress ?? 0) * item().duration) }) : t('grid.percent_watched', { percent: p.percent })
+    }
+    // A show's tile has no size of its own: its seasons and episodes are its facts.
+    const chips = createMemo(() => {
+        const c = props.card
+        const v = item()
+        const out: string[] = []
+        if (c.show) out.push(c.facts)
+        else {
+            if (v.tile) out.push(v.tile)
+            if (c.badge) out.push(c.badge)
+            else if (v.size > 0) out.push(size(v.size))
+            if (v.duration > 0 && !runtime()) out.push(shortLength(v.duration))
+            if ((c.versions ?? 1) > 1) out.push(t('detail.versions', { count: c.versions! }))
+        }
+        if (c.chat) out.push(c.chat)
+        return out
+    })
+    // One spoken label for the row, as the apps' row has; Play is its own button.
+    const spoken = () => [title(), year(), ...chips(), progressText(), score() ? t('metadata.score_out_of_ten', { site: 'TMDB', score: score()! }) : ''].filter(Boolean).join(', ')
+    return (
+        <div class="drow" ref={el}>
+            <A class="card drow-body" aria-label={spoken()} {...cardLink(item(), props.direct, props.replace, props.history, props.card.versions, props.card.show ? null : props.card.title)}>
+                <div class="drow-art">
+                    <CardArt own={item()} storyboard={item().storyboard} thumb={item().thumb} cover={item().cover} title={props.card.title} poster={askOf(item())} badge={null} progress={props.progress} bare onLooked={() => setLooked(looked() + 1)} />
+                </div>
+                <div class="drow-text" aria-hidden="true">
+                    <div class="drow-title">{title()}</div>
+                    <Show when={score() || info()}>
+                        <div class="drow-info">
+                            <Show when={score()}>
+                                <span class="drow-score">
+                                    <Icon icon={StarIcon} size={14} />
+                                    {score()}
+                                </span>
+                            </Show>
+                            <Show when={info()}>
+                                <span class="drow-line">{info()}</span>
+                            </Show>
+                        </div>
+                    </Show>
+                    <Show when={story()}>
+                        <p class="drow-story">{story()}</p>
+                    </Show>
+                    <div class="drow-chips">
+                        <For each={chips()}>{(chip, i) => <span class="drow-chip" classList={{ quality: i() === 0 && !!item().tile && chip === item().tile }}>{chip}</span>}</For>
+                        <Show when={progressText()}>
+                            <span class="drow-chip going">{progressText()}</span>
+                        </Show>
+                    </div>
+                </div>
+            </A>
+            <A class="drow-play" href={watchPath(item())} state={{ video: item() }} replace={props.replace} aria-label={t('grid.row_play', { title: title() })} title={t('common.play')} onClick={() => clearTimeout(hoverTimer)}>
+                <Icon icon={PlayIcon} size={22} />
+            </A>
+        </div>
+    )
+}
+
+/** Where a video was left: how far through, and how long is left. */
+export interface Left {
+    fraction: number
+    seconds: number
+}
+
+/** Where each video was left, as its Continue watching card says it. */
+export function useLeft(): (v: VideoItem) => Left | undefined {
+    const [left] = createResource(() => ({ tick: watchedTick() }), async () => new Map((await resumes()).map((r) => [`${r.chatId}:${r.messageId}`, r])))
+    return (v: VideoItem) => {
+        const r = left()?.get(`${v.chatId}:${v.messageId}`)
+        const total = r?.length || v.duration
+        return r && total ? { fraction: Math.min(1, r.position / total), seconds: Math.max(0, total - r.position) } : undefined
+    }
+}
+
+/**
+ * A Continue watching card (ContinueCardArt): the picture across 16:9 under the tile's foot fade,
+ * how long is left in a chip at its top end, a pill of progress along its foot, and under it the
+ * name ("S1 E3  ·  Harbour Notes") over the chat and size. It plays the video at once.
+ */
+export function ContinueCard(props: { item: VideoItem; left?: Left }) {
+    let el!: HTMLDivElement
+    const [src, setSrc] = createSignal<string | null>(null)
+    const [wide, setWide] = createSignal<string | null>(null)
+    const { seen } = useCardThumb({ el: () => el, thumb: () => props.item.thumb, skip: () => isPromoCover(props.item.cover), open: useContext(AskGate), onUrl: setSrc })
+    // The title's own wide picture where TMDB has one (OnlineArt), the video's frame until then.
+    createEffect(() => {
+        const ask = askOf(props.item)
+        if (!seen() || !ask || !settings().posters) return void setWide(null)
+        let live = true
+        loadBackdrop(ask).then(
+            (url) => live && setWide(url),
+            () => {},
+        )
+        onCleanup(() => live && setWide(null))
+    })
+    // An episode is a card for its show (HX109): the show's name, and "S2 E4" first on the facts line.
+    const words = () => continueWords(props.item.name, t('series.episode_short', { season: 0, episode: 0 }), t('series.episode_range', { season: 0, first: 0, last: 0 }))
+    const facts = () => [words().line, props.item.chat, size(props.item.size)].filter(Boolean).join(dot)
+    return (
+        <A class="card continue-card" {...cardLink(props.item, true, false, form() !== 'tv', undefined, props.item.name.includes(dot) ? null : props.item.name)}>
+            <div class="continue-art" ref={el} style={isPromoCover(props.item.cover) ? { background: coverBackground(props.item.title) } : undefined}>
+                <Show when={src() && !isPromoCover(props.item.cover)}>
+                    <img class="continue-img" src={src()!} alt="" decoding="async" />
+                </Show>
+                <Show when={wide()}>
+                    <img class="continue-img" src={wide()!} alt="" decoding="async" />
+                </Show>
+                <div class="continue-scrim" />
+                <Show when={props.left && props.left.seconds > 0}>
+                    <span class="tile-badge">{t('browse.time_left', { time: shortLength(props.left!.seconds) })}</span>
+                </Show>
+                <Show when={props.left}>
+                    <div class="pill-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow={Math.round(props.left!.fraction * 100)}>
+                        <div style={{ width: `${Math.max(props.left!.fraction * 100, 3)}%` }} />
+                    </div>
+                </Show>
+            </div>
+            <div class="continue-name">{words().title}</div>
+            <div class="card-facts">{facts()}</div>
+        </A>
+    )
+}
+
+/** Once a list has drawn, connect to the data centres its files live in. */
+export function useWarmDataCentres(items: () => VideoItem[]) {
+    let dcTimer = 0
+    createEffect(() => {
+        const list = items().slice(0, 20)
+        clearTimeout(dcTimer)
+        if (list.length) dcTimer = window.setTimeout(() => warmDataCentres(list), 1500)
+    })
+    onCleanup(() => clearTimeout(dcTimer))
+}
+
+const isSponsored = (e: CardData | SponsoredItem): e is SponsoredItem => !('item' in e)
+
+/**
+ * A grid of portrait cards, drawn a few rows at a time. `onEnd` asks for more near the foot. A
+ * channel's sponsored messages take rows of their own, spaced as Telegram asks.
+ */
+export function VideoList(props: { cards: CardData[]; label?: string; onEnd?: () => void; sponsored?: SponsoredItem[]; sponsoredBetween?: number }) {
+    useWarmDataCentres(() => props.cards.map((c) => c.item))
+    useObservedCovers(() => props.cards.map((c) => c.item))
+    onCleanup(() => clearTimeout(hoverTimer))
+    const progress = useProgress()
+    const entries = () => placeSponsored(props.cards, props.sponsored ?? [], props.sponsoredBetween ?? 0)
+    // The Details layout (Sort and filter > Layout, kept on this device): one row per video, a few across on a wide screen.
+    const rows = () => settings().videoLayout === 'details'
+    return (
+        <VirtualGrid items={entries()} layout={rows() ? rowLayout : cardLayout} rowClass={rows() ? 'drows' : 'cards'} label={props.label} onEnd={props.onEnd} wide={isSponsored}>
+            {(e) => (isSponsored(e) ? <SponsoredCard item={e} /> : rows() ? <DetailCard card={e} progress={progress(e.item)} /> : <Card card={e} progress={progress(e.item)} />)}
+        </VirtualGrid>
+    )
+}

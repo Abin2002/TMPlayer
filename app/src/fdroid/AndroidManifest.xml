@@ -2,7 +2,7 @@
 <!--
   Merged over main's manifest in the F-Droid build only (-PtmFdroid=true, see app/build.gradle.kts).
   F-Droid installs and updates that build itself, and the app never fetches an APK there, so it has
-  no use for the permission that hands one to Android's installer. It has no Cast framework either.
+  no use for the permissions that hand one to Android's installer. It has no Cast framework either.
 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">

@@ -47,6 +47,8 @@ data class Backup(
     val watchLater: List<WatchLaterRecord> = emptyList(),
     /** Every video's bookmarks, from [BookmarkStore]. */
     val bookmarks: List<Bookmark> = emptyList(),
+    /** The named lists (HX43), without their removals: a restore adds and never takes away. */
+    val lists: NamedLists = NamedLists(),
     val version: Int = Backups.VERSION,
 )
 
@@ -78,14 +80,16 @@ data class RestorePlan(
     val watchLaterAdded: Int = 0,
     /** Bookmarks in the backup at a moment this device has none at, in the same video. */
     val bookmarksAdded: Int = 0,
+    /** Named lists and lines of them in the backup that this device lacks. */
+    val listsAdded: Int = 0,
     /** Resume points this device does not have, or has an older one of. */
     val resumeAdded: Int,
     val memoryAdded: Int,
     val searchesAdded: Int,
 ) {
     val nothing: Boolean
-        get() = settingsChanged + favouritesAdded + watchedAdded + watchLaterAdded + bookmarksAdded + resumeAdded + memoryAdded +
-            searchesAdded == 0
+        get() = settingsChanged + favouritesAdded + watchedAdded + watchLaterAdded + bookmarksAdded + listsAdded + resumeAdded +
+            memoryAdded + searchesAdded == 0
 }
 
 /**
@@ -101,8 +105,14 @@ data class RestorePlan(
  */
 object Backups {
 
-    /** Raised whenever a file this build writes could not be read by an older one. */
-    const val VERSION = 1
+    /**
+     * Raised whenever a file this build writes could not be read by an older one. 2 added the named
+     * lists (HX43): a backup with lists in it is version 2, which an older build refuses rather than
+     * restore without them; one without is still [LISTLESS_VERSION].
+     */
+    const val VERSION = 2
+
+    const val LISTLESS_VERSION = 1
 
     /** The first field of every file, so a random JSON file is told apart from a backup. */
     const val FORMAT = "tmplayer-backup"
@@ -126,64 +136,125 @@ object Backups {
      */
     val SETTINGS: Map<String, Kind> = mapOf(
         "accent" to Kind.TEXT,
+        "accent_custom" to Kind.LONG,
+        "app_typeface" to Kind.TEXT,
         "autoplay_next" to Kind.BOOL,
+        "play_chat_order" to Kind.BOOL,
+        "play_all_skip_watched" to Kind.BOOL,
+        "keep_next_shows" to Kind.TEXT,
+        "keep_repeat" to Kind.BOOL,
         "background_audio" to Kind.BOOL,
+        "pip_on_leave" to Kind.BOOL,
         "chat_filter" to Kind.TEXT,
-        "chat_layout" to Kind.TEXT,
         "chat_sort" to Kind.TEXT,
         "controls_timeout_ms" to Kind.LONG,
         "detail_first" to Kind.BOOL,
+        "series_only_mine" to Kind.BOOL,
+        "group_episode_versions" to Kind.BOOL,
         "compact_nav" to Kind.BOOL,
         "double_tap_ms" to Kind.LONG,
         "download_before_playing" to Kind.BOOL,
         "downmix_stereo" to Kind.BOOL,
         "dynamic_colour" to Kind.BOOL,
+        "even_volume" to Kind.BOOL,
         "gesture_brightness" to Kind.BOOL,
         "gesture_seek" to Kind.BOOL,
         "gesture_volume" to Kind.BOOL,
+        "high_contrast" to Kind.BOOL,
+        "high_contrast_focus" to Kind.BOOL,
         "history_tab" to Kind.TEXT,
+        // The retired hidden chats (AddedChats.HIDDEN_KEY). Never written now (the setting is
+        // folded into the added chats and deleted), but read back from an older backup, so the
+        // next whole chat list folds it in the same way.
+        "hidden_chats" to Kind.TEXT,
+        // The chats the viewer added ([AddedChats]) and whether they answered at all: a backup
+        // restored on a device that never asked is treated as the answer it carries.
+        "added_chats" to Kind.TEXT,
+        "added_chats_mode" to Kind.TEXT,
+        "history_sort" to Kind.TEXT,
+        "downloads_sort" to Kind.TEXT,
         "hold_speed" to Kind.FLOAT,
+        "home_carousel" to Kind.BOOL,
+        "home_continue" to Kind.BOOL,
+        "home_recent" to Kind.BOOL,
+        "home_starred_rows" to Kind.BOOL,
+        // The order of Home's rows (HomeOrder): row keys, comma separated. A key this version
+        // does not know is ignored, so a backup from a newer build restores cleanly.
+        "home_order" to Kind.TEXT,
         "language" to Kind.TEXT,
         "lighter_pictures" to Kind.BOOL,
         "low_storage_mode" to Kind.BOOL,
         "max_size_bytes" to Kind.LONG,
-        "media_layout" to Kind.TEXT,
         "min_size_bytes" to Kind.LONG,
         "new_video_alerts" to Kind.BOOL,
         "night_mode" to Kind.BOOL,
+        "even_volume" to Kind.BOOL,
         "notify_downloads" to Kind.BOOL,
         "notify_episodes" to Kind.BOOL,
         "notify_low_storage" to Kind.BOOL,
         "notify_pieces" to Kind.BOOL,
         "notify_update" to Kind.BOOL,
         "open_last_chat" to Kind.BOOL,
+        "pause_downloads_while_playing" to Kind.BOOL,
         "preferred_audio_language" to Kind.TEXT,
         "preferred_subtitle_language" to Kind.TEXT,
         "player_haptics" to Kind.BOOL,
         "player_tap_plays_pauses" to Kind.BOOL,
+        "player_volume" to Kind.LONG,
         "pure_black" to Kind.BOOL,
         "quality_habit" to Kind.TEXT,
         "reduce_motion" to Kind.BOOL,
+        "blur" to Kind.BOOL,
+        "remember_brightness" to Kind.BOOL,
         "remember_searches" to Kind.BOOL,
         "remove_after_watching" to Kind.BOOL,
         "resume_sync" to Kind.BOOL,
         "rewind_on_resume_ms" to Kind.LONG,
+        "mobile_data" to Kind.TEXT,
         "save_mobile_data" to Kind.BOOL,
         "screen_orientation" to Kind.TEXT,
         "show_remaining_time" to Kind.BOOL,
         "skip_silence" to Kind.BOOL,
         "sponsor_reminders" to Kind.BOOL,
+        "subtitle_bold" to Kind.BOOL,
         "subtitle_box" to Kind.BOOL,
+        "subtitle_box_level" to Kind.TEXT,
+        "subtitle_box_percent" to Kind.LONG,
+        "subtitle_colour" to Kind.TEXT,
+        "subtitle_colour_rgb" to Kind.LONG,
+        "subtitle_edge" to Kind.TEXT,
+        "subtitle_edge_percent" to Kind.LONG,
+        "subtitle_face" to Kind.TEXT,
         "subtitle_mode" to Kind.TEXT,
         "subtitle_position" to Kind.TEXT,
+        "subtitle_position_percent" to Kind.LONG,
         "subtitle_size" to Kind.TEXT,
+        "subtitle_size_percent" to Kind.LONG,
         "theme_choice" to Kind.TEXT,
         "trickplay" to Kind.BOOL,
         "tv_channels" to Kind.BOOL,
         "ui_scale" to Kind.TEXT,
         "update_notify" to Kind.BOOL,
+        "video_decoder" to Kind.TEXT,
+        // How video lists are drawn travels with the other look settings (ui_scale, compact_nav).
+        "video_layout" to Kind.TEXT,
+        // The television's cover size (CoverSize): a look setting like the two above; a name this build lacks reads as Normal.
+        "tv_cover_size" to Kind.TEXT,
+        // The default player is checked against what is installed when it is used, so a package
+        // this phone lacks asks again instead of failing (PlayerChoice, ExternalPlay.plan).
+        "default_player" to Kind.TEXT,
+        "player_engine" to Kind.TEXT,
+        "engine_switch_on_error" to Kind.BOOL,
+        "suggest_vlc" to Kind.BOOL,
+        "frame_rate_matching" to Kind.BOOL,
+        "tunneled_playback" to Kind.TEXT,
+        "audio_passthrough" to Kind.BOOL,
+        "picture_tone_mapping" to Kind.TEXT,
+        "picture_range" to Kind.TEXT,
+        "playback_stats" to Kind.BOOL,
         "video_scale" to Kind.TEXT,
         "volume_boost" to Kind.BOOL,
+        "volume_warning" to Kind.BOOL,
         "watch_next" to Kind.BOOL,
         "wifi_only_downloads" to Kind.BOOL,
     )
@@ -198,11 +269,15 @@ object Backups {
         "audio_" to Kind.TEXT,
         "text_" to Kind.TEXT,
         "subs_" to Kind.BOOL,
+        // The series' name as the player saw it, for Settings' list of what is remembered.
+        "series_name_" to Kind.TEXT,
         "speed_" to Kind.FLOAT,
         "delay_" to Kind.TEXT,
         "topic_" to Kind.LONG,
-        // A chat's own order ([VideoSort]) and the viewer's corrections to names ([VideoCorrection]).
+        // A chat's own order ([VideoSort]), filters ([VideoFilter], [VideoFacets]), and the viewer's corrections to names ([VideoCorrection]).
         "vsort_" to Kind.TEXT,
+        "vfilter_" to Kind.TEXT,
+        "vfacets_" to Kind.TEXT,
         VideoCorrections.PREFIX to Kind.TEXT,
         "copy_pick_" to Kind.TEXT,
     )
@@ -233,7 +308,7 @@ object Backups {
         createdAt = createdAt,
         appVersion = appVersion,
         settings = settings.filter { (name, value) -> SETTINGS[name]?.let { fits(value, it) } == true },
-        metadata = mapOf("enabled" to metadata.enabled, "skip_times" to metadata.skipTimes),
+        metadata = mapOf("enabled" to metadata.enabled, "skip_times" to metadata.skipTimes, "trailers_in_app" to metadata.trailersInApp, "search_only_mine" to metadata.searchOnlyMine),
         favourites = favouritesOf(settings),
         recentSearches = RecentSearches.decode(settings[RECENT_SEARCHES] as? String),
         memory = settings.filter { (name, value) -> memoryKind(name)?.let { fits(value, it) } == true },
@@ -241,12 +316,13 @@ object Backups {
         watched = watchedOf(watched),
         watchLater = watchLaterOf(watched),
         bookmarks = bookmarks.sortedWith(compareBy({ it.chatId }, { it.messageId }, { it.positionMs })),
+        lists = NamedListKeys.read(watched).copy(removed = emptyList()),
     )
 
-    private fun favouritesOf(settings: Map<String, Any>): Set<Long> =
+    internal fun favouritesOf(settings: Map<String, Any>): Set<Long> =
         (settings[FAVOURITES_KEY] as? Set<*>).orEmpty().mapNotNull { it.toString().toLongOrNull() }.toSet()
 
-    private fun resumeOf(settings: Map<String, Any>): List<ResumeRecord> = settings.mapNotNull { (name, value) ->
+    internal fun resumeOf(settings: Map<String, Any>): List<ResumeRecord> = settings.mapNotNull { (name, value) ->
         if (!name.startsWith("resume_")) return@mapNotNull null
         val ids = name.removePrefix("resume_")
         ResumeRecord.decode(
@@ -257,12 +333,12 @@ object Backups {
         )?.copy(localPath = null)
     }.sortedByDescending { it.updatedAt }
 
-    private fun watchedOf(watched: Map<String, Any>): List<WatchedRecord> = watched.mapNotNull { (name, value) ->
+    internal fun watchedOf(watched: Map<String, Any>): List<WatchedRecord> = watched.mapNotNull { (name, value) ->
         if (!name.startsWith(WATCHED_PREFIX)) return@mapNotNull null
         WatchedRecord.decode(name.removePrefix(WATCHED_PREFIX), value as? String)
     }.sortedByDescending { it.watchedAt }
 
-    private fun watchLaterOf(watched: Map<String, Any>): List<WatchLaterRecord> = watched.mapNotNull { (name, value) ->
+    internal fun watchLaterOf(watched: Map<String, Any>): List<WatchLaterRecord> = watched.mapNotNull { (name, value) ->
         if (!name.startsWith(WATCH_LATER_PREFIX)) return@mapNotNull null
         WatchLaterRecord.decode(name.removePrefix(WATCH_LATER_PREFIX), value as? String)
     }.sortedByDescending { it.addedAt }
@@ -283,7 +359,7 @@ object Backups {
     fun encode(backup: Backup): String {
         val root = JSONObject()
         root.put("format", FORMAT)
-        root.put("version", backup.version)
+        root.put("version", if (backup.lists.lists.isEmpty() && backup.lists.entries.isEmpty()) LISTLESS_VERSION else VERSION)
         root.put("createdAt", backup.createdAt)
         root.put("app", backup.appVersion)
         root.put("settings", valuesJson(backup.settings))
@@ -295,6 +371,9 @@ object Backups {
         root.put("watched", JSONArray(backup.watched.map(::watchedJson)))
         root.put("watchLater", JSONArray(backup.watchLater.map(::watchLaterJson)))
         root.put("bookmarks", JSONArray(backup.bookmarks.map(::bookmarkJson)))
+        if (backup.lists.lists.isNotEmpty() || backup.lists.entries.isNotEmpty()) {
+            root.put("lists", NamedListsJson.json(backup.lists, removals = false))
+        }
         return root.toString(2)
     }
 
@@ -312,7 +391,7 @@ object Backups {
         }
     }
 
-    private fun resumeJson(r: ResumeRecord) = JSONObject().apply {
+    internal fun resumeJson(r: ResumeRecord) = JSONObject().apply {
         put("chat", r.chatId)
         put("message", r.messageId)
         put("file", r.fileId)
@@ -326,7 +405,7 @@ object Backups {
         r.state?.let { put("state", it.encode()) }
     }
 
-    private fun watchLaterJson(w: WatchLaterRecord) = JSONObject().apply {
+    internal fun watchLaterJson(w: WatchLaterRecord) = JSONObject().apply {
         put("chat", w.chatId)
         put("message", w.messageId)
         put("file", w.fileId)
@@ -337,6 +416,7 @@ object Backups {
         put("durationSec", w.durationSec)
         put("mime", w.mimeType)
         put("addedAt", w.addedAt)
+        if (w.isShow) put("series", w.series)
     }
 
     private fun bookmarkJson(b: Bookmark) = JSONObject().apply {
@@ -347,7 +427,7 @@ object Backups {
         put("note", b.note)
     }
 
-    private fun watchedJson(w: WatchedRecord) = JSONObject().apply {
+    internal fun watchedJson(w: WatchedRecord) = JSONObject().apply {
         put("chat", w.chatId)
         put("message", w.messageId)
         put("file", w.fileId)
@@ -378,7 +458,7 @@ object Backups {
         val settings = valuesOf(root.optJSONObject("settings")) { name -> SETTINGS[name] }
         val metaJson = root.optJSONObject("metadata")
         val metadata = buildMap {
-            for (name in listOf("enabled", "skip_times")) {
+            for (name in listOf("enabled", "skip_times", "trailers_in_app", "search_only_mine")) {
                 (metaJson?.opt(name) as? Boolean)?.let { put(name, it) }
             }
         }
@@ -397,7 +477,9 @@ object Backups {
                 watched = objects(root.optJSONArray("watched")).mapNotNull(::watchedOf),
                 watchLater = objects(root.optJSONArray("watchLater")).mapNotNull(::watchLaterOf),
                 bookmarks = objects(root.optJSONArray("bookmarks")).mapNotNull(::bookmarkOf),
-                version = version,
+                lists = NamedListsJson.of(root.optJSONObject("lists"), removals = false),
+                // Read into this build's model, whichever version wrote it.
+                version = VERSION,
             ),
         )
     }
@@ -417,7 +499,7 @@ object Backups {
         }
     }
 
-    private fun objects(array: JSONArray?): List<JSONObject> =
+    internal fun objects(array: JSONArray?): List<JSONObject> =
         if (array == null) emptyList() else (0 until array.length()).mapNotNull { array.optJSONObject(it) }
 
     private fun strings(array: JSONArray?): List<String> =
@@ -429,7 +511,7 @@ object Backups {
     private fun JSONObject.longOrNull(name: String): Long? = (opt(name) as? Number)?.toLong()
 
     /** Through [ResumeRecord.decode]'s own checks, so the file can hold nothing the store would not. */
-    private fun resumeOf(json: JSONObject): ResumeRecord? {
+    internal fun resumeOf(json: JSONObject): ResumeRecord? {
         val chatId = json.longOrNull("chat") ?: return null
         val messageId = json.longOrNull("message") ?: return null
         val line = ResumeRecord.encode(
@@ -449,7 +531,7 @@ object Backups {
         )
     }
 
-    private fun watchLaterOf(json: JSONObject): WatchLaterRecord? = WatchLaterRecord(
+    internal fun watchLaterOf(json: JSONObject): WatchLaterRecord? = WatchLaterRecord(
         chatId = json.longOrNull("chat") ?: return null,
         messageId = json.longOrNull("message") ?: return null,
         fileId = json.longOrNull("file")?.toInt() ?: 0,
@@ -460,6 +542,7 @@ object Backups {
         durationSec = json.longOrNull("durationSec")?.toInt() ?: 0,
         mimeType = json.optString("mime"),
         addedAt = json.longOrNull("addedAt") ?: return null,
+        series = json.optString("series").trim(),
     )
 
     private fun bookmarkOf(json: JSONObject): Bookmark? = Bookmark(
@@ -470,7 +553,7 @@ object Backups {
         note = BookmarkStore.cleanNote(json.optString("note")),
     )
 
-    private fun watchedOf(json: JSONObject): WatchedRecord? = WatchedRecord(
+    internal fun watchedOf(json: JSONObject): WatchedRecord? = WatchedRecord(
         chatId = json.longOrNull("chat") ?: return null,
         messageId = json.longOrNull("message") ?: return null,
         fileId = json.longOrNull("file")?.toInt() ?: 0,
@@ -499,14 +582,17 @@ object Backups {
         val metaChanged = listOf(
             backup.metadata["enabled"]?.let { it != metadata.enabled },
             backup.metadata["skip_times"]?.let { it != metadata.skipTimes },
+            backup.metadata["trailers_in_app"]?.let { it != metadata.trailersInApp },
+            backup.metadata["search_only_mine"]?.let { it != metadata.searchOnlyMine },
         ).count { it == true }
         return RestorePlan(
             backup = backup,
             settingsChanged = writes.keys.count { it in SETTINGS } + metaChanged,
             favouritesAdded = (backup.favourites - favouritesBefore).size,
             watchedAdded = backup.watched.count { "$WATCHED_PREFIX${it.key}" !in watched },
-            watchLaterAdded = backup.watchLater.count { "$WATCH_LATER_PREFIX${it.key}" !in watched },
+            watchLaterAdded = backup.watchLater.count { "$WATCH_LATER_PREFIX${it.id}" !in watched },
             bookmarksAdded = bookmarksToAdd(bookmarks, backup).size,
+            listsAdded = listsAdded(NamedListKeys.read(watched), backup.lists),
             resumeAdded = writes.keys.count { it.startsWith("resume_") },
             memoryAdded = writes.keys.count { memoryKind(it) != null },
             searchesAdded = searchesAfter.count { found -> searchesBefore.none { it.equals(found, ignoreCase = true) } },
@@ -574,10 +660,17 @@ object Backups {
             put(name, kept.encode())
         }
         for (record in backup.watchLater) {
-            val name = WATCH_LATER_PREFIX + record.key
-            val mine = WatchLaterRecord.decode(record.key, device[name] as? String)
+            val name = WATCH_LATER_PREFIX + record.id
+            val mine = WatchLaterRecord.decode(record.id, device[name] as? String)
             if (mine == null || record.addedAt > mine.addedAt) put(name, record.encode())
         }
+    }
+
+    /** The lists and lines of [backup] that [device] lacks, by id. */
+    fun listsAdded(device: NamedLists, backup: NamedLists): Int {
+        val lists = device.lists.mapTo(HashSet()) { it.id }
+        val lines = device.entries.mapTo(HashSet()) { it.listId to it.id }
+        return backup.lists.count { it.id !in lists } + backup.entries.count { (it.listId to it.id) !in lines }
     }
 
     /**
@@ -603,6 +696,8 @@ object Backups {
     fun metadataAfter(current: MetaSettings, backup: Backup): MetaSettings = current.copy(
         enabled = backup.metadata["enabled"] ?: current.enabled,
         skipTimes = backup.metadata["skip_times"] ?: current.skipTimes,
+        trailersInApp = backup.metadata["trailers_in_app"] ?: current.trailersInApp,
+        searchOnlyMine = backup.metadata["search_only_mine"] ?: current.searchOnlyMine,
         // Off in a backup was chosen on the device that wrote it, so a restore does not ask again.
         offByChoice = current.offByChoice || backup.metadata["enabled"] == false,
     )

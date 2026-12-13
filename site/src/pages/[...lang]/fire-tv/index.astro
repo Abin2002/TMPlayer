@@ -10,6 +10,7 @@ import ToTop from '../../../components/ToTop.astro';
 import T from '../../../components/T.astro';
 import Icon from '../../../components/Icon.astro';
 import PageHead from '../../../components/PageHead.astro';
+import ClayCut from '../../../components/ClayCut.astro';
 import JsonLd from '../../../components/JsonLd.astro';
 import { breadcrumb } from '../../../components/breadcrumb';
 import { appLd } from '../../../lib/app-ld';
@@ -49,6 +50,8 @@ const l = (href: string) => link(lang, href);
       <a class="btn btn-filled" href={l('/download/#android-tv')}> <Icon name="download-btn" /> {t('fire_tv.download_for_fire_tv')}</a>
       <a class="btn btn-outline" href={l('/guides/telegram-videos-on-fire-tv/')}>{t('common.step_by_step_guide')} <Icon name="arrow-right-sm" /></a>
     </Fragment>
+    {/* Decoration from 1080 px only (PageHead's aside), lazy so a phone never fetches it. */}
+    <Fragment slot="aside"><ClayCut name="fire-tv" size={280} frame="head-art" /></Fragment>
   </PageHead>
 
     <Band wave tonal id="fit" labelledby="fit-h" title={t('android_tv.will_it_run_on_yours')} sub={t('fire_tv.tmplayer_needs_android_8_0')}>
@@ -67,13 +70,14 @@ const l = (href: string) => link(lang, href);
 
     <StarBand lede={t('android_tv.a_tv_app_outside_the')} />
 
-    <Band wave id="remote" labelledby="remote-h" title={t('fire_tv.the_remote_and_keeping_it')} sub={t('fire_tv.everything_works_from_the_fire')}>
+    <Band id="remote" labelledby="remote-h" title={t('fire_tv.the_remote_and_keeping_it')} sub={t('fire_tv.everything_works_from_the_fire')}>
     <Cards>
       <Card title={t('fire_tv.the_d_pad_does_it')}><T k="fire_tv.arrows_to_move_ok_to"><a href={l('/android-tv/')} slot="a1">{t('fire_tv.arrows_to_move_ok_to__a1')}</a></T></Card>
       <Card title={t('fire_tv.voice_search_where_fire_os')}>{t('fire_tv.tmplayer_s_own_search_can')}</Card>
       <Card title={t('fire_tv.updates_come_to_you')}>{t('guide_fire_tv.tmplayer_checks_for_new_versions')}</Card>
       <Card title={t('android_tv.runs_on_a_1_gb')}>{t('android_tv.built_on_a_mi_tv')}</Card>
       <Card title={t('android_tv.light_on_storage')}>{t('android_tv.only_the_video_playing_is')}</Card>
+      <Card title={t('fire_tv.picture_title')}>{t('fire_tv.picture_body')}</Card>
     </Cards>
   </Band>
 

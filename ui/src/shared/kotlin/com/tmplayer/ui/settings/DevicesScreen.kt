@@ -102,7 +102,7 @@ fun DevicesScreen(onClose: () -> Unit, modifier: Modifier = Modifier, preview: L
         if (preview == null) reload()
     }
     LaunchedEffect(sessions != null || error != null) {
-        if (form == DeviceForm.Tv) runCatching { firstFocus.requestFocus() }
+        if (form == DeviceForm.Tv) { val _ = runCatching { firstFocus.requestFocus() } }
     }
 
     val outer = when (form) {
@@ -136,7 +136,28 @@ fun DevicesScreen(onClose: () -> Unit, modifier: Modifier = Modifier, preview: L
                     val others = list.filterNot { it.current }
                     mine.forEach { SessionCard(it, s, now) }
                     Spacer(Modifier.height(4.dp))
-                    Text(s.sessionsOthers, style = MaterialTheme.typography.titleMedium, color = Tone.text, modifier = Modifier.semantics { heading() })
+                    // End all other sessions sits beside the heading, not after the list, so it
+                    // stays in view without scrolling past every device (CP83 follow-up: the
+                    // bottom button was out of sight once a few devices were signed in).
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(s.sessionsOthers, style = MaterialTheme.typography.titleMedium, color = Tone.text, modifier = Modifier.semantics { heading() })
+                        if (others.size > 1 && asking != ALL) {
+                            SetupButton(s.sessionsEndAll, onClick = { asking = ALL; note = null })
+                        }
+                    }
+                    if (asking == ALL) {
+                        Confirm(
+                            title = s.sessionsEndAllTitle,
+                            body = if (others.isEmpty()) s.sessionsEndAllConfirm else s.sessionsEndAllConfirmDevices(AccountSessions.devicesLine(others, s)),
+                            action = if (busy) s.sessionsEnding else s.sessionsEndAll,
+                            onYes = { end(ALL, "") },
+                            onNo = { asking = null },
+                        )
+                    }
                     if (others.isEmpty()) Text(s.sessionsNoneOther, style = MaterialTheme.typography.bodyMedium, color = Tone.muted)
                     others.forEachIndexed { index, session ->
                         val name = AccountSessions.title(session, s)
@@ -156,20 +177,6 @@ fun DevicesScreen(onClose: () -> Unit, modifier: Modifier = Modifier, preview: L
                                     onClick = { asking = session.id; note = null },
                                 )
                             }
-                        }
-                    }
-                    if (others.size > 1) {
-                        Spacer(Modifier.height(4.dp))
-                        if (asking == ALL) {
-                            Confirm(
-                                title = s.sessionsEndAllTitle,
-                                body = s.sessionsEndAllConfirm,
-                                action = if (busy) s.sessionsEnding else s.sessionsEndAll,
-                                onYes = { end(ALL, "") },
-                                onNo = { asking = null },
-                            )
-                        } else {
-                            SetupButton(s.sessionsEndAll, onClick = { asking = ALL; note = null })
                         }
                     }
                 }
@@ -232,7 +239,7 @@ private fun SessionCard(session: AccountSession, s: Messages, nowSec: Long, acti
  * Cancel, Cancel focused so a stray press of OK on a remote changes nothing.
  */
 @Composable
-private fun Confirm(title: String, body: String, action: String, onYes: () -> Unit, onNo: () -> Unit) {
+internal fun Confirm(title: String, body: String, action: String, onYes: () -> Unit, onNo: () -> Unit) {
     val s = LocalStrings.current
     val cancel = remember { FocusRequester() }
     AnimatedVisibility(visible = true) {
@@ -252,7 +259,7 @@ private fun Confirm(title: String, body: String, action: String, onYes: () -> Un
             }
         }
     }
-    LaunchedEffect(Unit) { runCatching { cancel.requestFocus() } }
+    LaunchedEffect(Unit) { val _ = runCatching { cancel.requestFocus() } }
 }
 
 private fun iconOf(kind: AccountSession.Kind): ImageVector = when (kind) {

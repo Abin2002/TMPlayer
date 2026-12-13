@@ -7,12 +7,16 @@ exist at all). Every build is on the [Releases](../../releases) page, and the
 - [Android TV and Google TV](#on-android-tv-or-google-tv): the free Downloader app and the remote
 - [Android phones](#on-an-android-phone): download the APK and open it
 - [Windows](#windows): one line in PowerShell, or the MSI installer
+- [macOS](#macos): the DMG, on Apple Silicon
 - [Linux](#linux): the AppImage, or the PKGBUILD on Arch
 - [Moving from the deb, rpm, Flatpak or Windows zip](#moving-from-a-format-that-is-no-longer-published)
 - [Desktop, menu and taskbar shortcuts](#putting-it-on-the-desktop-in-the-menu-and-on-the-taskbar)
 - [The desktop keyboard](#using-the-keyboard-and-mouse)
 
 # Installing TMPlayer on Android
+
+One APK runs on phones, tablets and TVs with **Android 6.0 or newer**, and on a Fire TV from
+**Fire OS 6**.
 
 ## On Android TV or Google TV
 
@@ -58,7 +62,8 @@ adb install -r TMPlayer-<version>-universal.apk
 Accept the *Allow USB debugging?* prompt that appears on the TV.
 
 If you see `INSTALL_FAILED_UPDATE_INCOMPATIBLE`, an older build signed with a different key is
-already there. Run `adb uninstall com.tmplayer` first.
+already there. Run `adb uninstall com.tmplayer` first. The test version 1.29.1-beta.4
+installed as a second app, `org.tmplayer`: remove that one with `adb uninstall org.tmplayer`.
 
 The original 1080p Mi TV Stick (`MiTV-AESP0`, Android TV 9) is supported. Its system is 32-bit
 ARM even though its processor is based on Cortex-A53; the universal APK carries 32-bit code for
@@ -85,16 +90,18 @@ keeps it up to date.
 
 | Key | What it does |
 | --- | --- |
-| **Left / Right** | Jump back 5 / forward 10 seconds, right on the picture with the seconds on that side; keep pressing to add more |
+| **Left / Right** | Jump back or forward 10 seconds, right on the picture with the seconds on that side; keep pressing to add more, or hold to go faster (the pace shows beside the seconds) |
 | **OK** | Play / pause in one press; a pause brings the controls up with a play sign in the middle. **Up / Down** show the controls without pausing |
 | **⏯** (if your remote has it) | Play / pause; paused, the controls stay up with a play sign in the middle |
-| **Left / Right** (on the seek bar) | Travel: 30 seconds a press, presses pile up and land as one seek a moment after the last |
+| **Left / Right** (on the seek bar) | Travel: 10 seconds a press, faster while held; presses pile up and land as one seek a moment after the last |
+| **Page Up / Page Down** (if your remote has them) | The previous or next chapter when the video has chapters, otherwise a minute back or forward |
 | **Down** (controls up) | The button row: subtitles, audio, speed (the presets, then Slower and Faster lines for 0.05x steps), picture shape (each press steps Fit, Crop, Stretch), and More at the end. More holds the lock, the previous and next chapter of a video that has chapters, picture in picture, start over, volume boost, sleep timer and the rest |
 | **0 - 9** (if your remote has them) | Jump to that tenth of the video; 5 is halfway |
 | **Up** (after a long jump) | Back to where you were before it, while the "Back to" sign is up in the corner |
-| **⏪ / ⏩** (if your remote has them) | Jump back 5 / forward 10 seconds |
-| **⏮ / ⏭** (if your remote has them) | The previous or next episode, when the chat has one; also in the More menu |
-| **Hold OK** (controls up) | Open the video in another app |
+| **⏪ / ⏩** (if your remote has them) | Jump back or forward 10 seconds, faster while held; hold ⏩ to play faster until you let go |
+| **⏮ / ⏭** (if your remote has them) | The previous or next episode, when the chat has one; also the Previous and Next buttons on the row and in the More menu |
+| **CC** (if your remote has it) | Subtitles on or off, the track you used last; press again within 3 seconds, or hold, for the subtitle list |
+| **Hold OK** (controls down) | After 1.5 seconds, choose another app to open the video in. With the controls up OK is a plain press |
 | **Back** | Close what is on top: the controls, then the player; the position is remembered |
 
 ## Using a phone
@@ -163,8 +170,8 @@ the bottom, or under **Settings → Apps → See all apps**.
 
 # Installing TMPlayer on a computer
 
-The desktop app runs on **Windows 10 and 11 (64-bit)**, on **64-bit x86 Linux**, and, as a preview
-from 1.26.0, on **Apple Silicon Macs with macOS 26 or newer**. It signs in
+The desktop app runs on **Windows 10 and 11 (64-bit)**, on **64-bit x86 Linux**, and on
+**Apple Silicon Macs with macOS 26 or newer**. It signs in
 to the same Telegram account, shows the same library and streams the same way as the Android app,
 played through mpv, which is bundled: there is nothing to install beside it.
 
@@ -173,7 +180,7 @@ Every file is on the same GitHub release as the APK:
 | File | For |
 | --- | --- |
 | `TMPlayer-<version>-windows-x64.msi` | Windows installer, per user, no administrator needed |
-| `TMPlayer-<version>-macos-arm64.dmg` | macOS 26 or newer on Apple Silicon (M1 and later), a preview |
+| `TMPlayer-<version>-macos-arm64.dmg` | macOS 26 or newer on Apple Silicon (M1 and later) |
 | `TMPlayer-<version>-x86_64.AppImage` | Linux, any distribution, one file |
 | `TMPlayer-<version>-x86_64.AppImage.zsync` | Not a download: lets AppImage updaters fetch only what changed |
 | `TMPlayer-<version>-linux-x64.tar.xz` | The plain app folder, which the Arch PKGBUILD builds from |
@@ -205,6 +212,14 @@ The release page shows each file's SHA-256 beside it. Check a download with `sha
 it. It is not code signed yet, so SmartScreen says **Windows protected your PC**: click
 **More info**, then **Run anyway**. Then click through the installer.
 
+If sign in stops on **Windows blocked TMPlayer's connection to Telegram**, or a video opens on
+**Windows blocked the video engine**, Smart App Control or an Application Control policy refused
+one of TMPlayer's unsigned libraries. Open **Windows Security, App and browser control, Smart App
+Control** and set it to **Off** (Windows lets it be turned back on only by reinstalling), or ask
+whoever manages the computer to allow TMPlayer's files (the video library is unpacked to
+`%LOCALAPPDATA%\TMPlayer`, the Telegram library to a `windows-x64` folder in `%TEMP%`). Then
+restart TMPlayer.
+
 Either way it installs for your user only, into your own profile, so it never asks for an
 administrator password. A newer version installs over it in place; your sign-in, history and
 downloads live in your user profile and are kept. Remove it under **Settings, Apps, Installed
@@ -212,7 +227,7 @@ apps**.
 
 ## macOS
 
-A preview, from 1.26.0: **Apple Silicon only** (M1 and later), and **macOS 26 Tahoe or newer**,
+**Apple Silicon only** (M1 and later), and **macOS 26 Tahoe or newer**,
 because the Telegram library TMPlayer is built on needs it. Intel Macs are not supported. An older
 macOS says the app needs a newer version and does not open.
 
@@ -232,14 +247,13 @@ and drag it over the old copy in Applications. Your sign in, history and downloa
 user Library and are kept. To remove TMPlayer, drag it from Applications to the Bin; its data is in
 `~/Library/Application Support/TMPlayer` and `~/Library/Caches/TMPlayer`.
 
-This is the least tested build: the release job builds it on a macOS 26 runner and proves Telegram
-and mpv load, but playback, fullscreen and the keyboard have not been tried on a real Mac yet.
-Reports are welcome on the [issues page](https://github.com/dracu-lah/TMPlayer/issues).
-
 ## Linux
 
-64-bit x86 only for now, and a 2024 or newer system (glibc 2.38): Ubuntu 24.04, Debian 13, Linux
-Mint 22, Fedora 39, openSUSE Tumbleweed, RHEL 10, Arch, or anything newer.
+64-bit x86 only for now, and a 2022 or newer system (glibc 2.35): Ubuntu 22.04, Debian 12,
+Linux Mint 21, Fedora 36, openSUSE Tumbleweed, RHEL 10, Arch, or anything newer. On an older one
+(Ubuntu 20.04, Pop!_OS 20.04, Mint 20, Debian 11) sign in stops on **This Linux is older
+than TMPlayer needs**: the Telegram library and the video engine TMPlayer bundles were built against
+glibc 2.35, which an app cannot bring with it. Upgrade the system to one of the releases above.
 
 1. Download `TMPlayer-<version>-x86_64.AppImage`. One file, for any distribution.
 2. Make it executable and open it:
@@ -361,7 +375,7 @@ for a newer release (Settings, Updates turns that off or checks now). It reads
 `tmplayer.org/latest.json` and asks GitHub only when the site cannot be reached. When a newer
 version is out, an amber **Update** item with the version beside it appears at the bottom of the
 side bar (on the narrow rail, the version sits on the icon). It stays until the new version is
-installed or you skip it, and clicking it opens a popup: **TMPlayer 1.20.0 is out**, with what is
+installed or you skip it, and clicking it opens a popup: **TMPlayer `<version>` is out**, with what is
 new and three buttons, **Update now**, **Remind me later** and **Skip this version**. The popup
 also opens by itself once per version, never while a video plays. **Remind me later** keeps the
 item and brings the popup back a day later; **Skip this version** hides both until a newer one.
@@ -513,6 +527,25 @@ through MPRIS; on Windows the video's title shows in the media flyout by the vol
 the lock screen), whose play, pause and stop buttons, like the media keys, reach the player even
 when another window has focus.
 
+## A computer on a television
+
+For a media PC driven by a remote (a Flirc, an MCE or CEC receiver, LIRC, a phone remote app, an
+air mouse), choose **Settings > Appearance and language > Layout > TV**, or start TMPlayer with
+`--tv`. The TV layout has the Android TV app's bar across the top, draws everything larger (the
+**Interface size** row still makes it larger or smaller), and hides the pointer while it rests.
+
+- **Arrows** move between everything on the screen, **Enter** is OK, and **Esc** or **Backspace**
+  (outside a text field) is Back: it closes what is open, goes up to the bar, then to Home, and
+  last of all leaves full screen. **F11** goes back into full screen.
+- In the player, **Up** or **Down** bring the controls up with the remote on them; **Back** leaves
+  them, and Back again leaves the video. The media keys play, pause, stop and skip.
+- `--tv` also starts in full screen (add `--windowed` to keep a window); **Start in full screen**
+  under Layout does the same for any layout, for a computer that starts TMPlayer with the TV.
+  `--desktop` keeps the desktop layout for one run. Put the flag on the launcher or autostart entry:
+  `TMPlayer.exe --tv` on Windows, `TMPlayer.AppImage --tv` (or `bin/TMPlayer --tv`) on Linux,
+  `open -a TMPlayer --args --tv` on a Mac. Started again while it is open, TMPlayer switches the
+  open window to the layout the flag names.
+
 ## Troubleshooting on a computer
 
 **Windows shows no Run anyway button.** Click **More info** first; the button only appears after
@@ -529,18 +562,3 @@ Start it with `_JAVA_AWT_WM_NONREPARENTING=1` set in the environment.
 
 **A build you made yourself never shows a QR code.** It was built without `TG_API_ID` /
 `TG_API_HASH` in `local.properties`. See [docs/BUILDING.md](docs/BUILDING.md).
-
-## Known gaps
-
-**Fullscreen on Windows 11 has not been checked by hand yet.** Going fullscreen from a maximized
-window used to leave the window under the taskbar on the way back. The fix is checked on every
-push on a Windows Server runner (one monitor, no Windows 11 taskbar), so the cases below still
-want someone with Windows 11 to try them and tick them off:
-
-- [ ] Maximized, **F**, **F**: the window comes back maximized, with the taskbar visible below it.
-- [ ] Not maximized, **F**, **F**: the window comes back to the same size and place.
-- [ ] The same two with the taskbar at the top, and on the left.
-- [ ] With the taskbar set to hide automatically, it still pops up over the restored window.
-- [ ] A second monitor at a different scale: fullscreen fills that monitor, and back lands there.
-- [ ] **Win+Up** while fullscreen does not leave fullscreen half way; **F** then comes back maximized.
-- [ ] Minimize from the taskbar while fullscreen, then restore: still fullscreen, and **F** comes back as before.

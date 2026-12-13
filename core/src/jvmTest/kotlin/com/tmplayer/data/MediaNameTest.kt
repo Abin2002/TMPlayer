@@ -24,11 +24,60 @@ class MediaNameTest {
         for (name in listOf("Harbour.Notes.S01E01E02.1080p.mkv", "Harbour.Notes.S01E01-E02.1080p.mkv")) {
             val parsed = parse(name)
             assertEquals(name, "Harbour Notes", parsed.title)
-            assertEquals(name, 1, parsed.season)
-            assertEquals(name, 1, parsed.episode)
-            assertEquals(name, 2, parsed.lastEpisode)
+            assertEquals(name, 1L, parsed.season?.toLong())
+            assertEquals(name, 1L, parsed.episode?.toLong())
+            assertEquals(name, 2L, parsed.lastEpisode?.toLong())
         }
         assertEquals(null, parse("Harbour.Notes.S01E03.1080p.mkv").lastEpisode)
+    }
+
+    @Test
+    fun `a combined-episode release written as EP(29-32) opens on the first and knows its last`() {
+        // HX45: the real "Prince of Mollywood" duplicate-tile bug, season and episode written
+        // separately with the range in parentheses, which S01E29-E32 style parsing never matched.
+        val parsed = parse("Prince of Mollywood (2026) S01 EP(29-32) COMBINED #1080p WEB-DL x264.mkv")
+        assertEquals("Prince of Mollywood", parsed.title)
+        assertEquals(1, parsed.season)
+        assertEquals(29, parsed.episode)
+        assertEquals(32, parsed.lastEpisode)
+    }
+
+    @Test
+    fun `a bracketed episode range after the season is read as that range`() {
+        // GH #43: Panchayat S05 posted as "S05 [E04-06] COMBiNED".
+        val names = listOf(
+            "Panchayat S05 [E04-06] COMBiNED 1080p WEB-DL.mkv",
+            "Panchayat.S05.[E04-06].COMBiNED.1080p.mkv",
+            "Panchayat (2020) S05 [E04-E06] Combined 1080p.mkv",
+            "Panchayat S05 (E04~06) COMBINED 720p.mkv",
+            "Panchayat S05 [Ep 4-6] COMBiNED 1080p.mkv",
+            "Panchayat S05 E04-06 COMBiNED 1080p.mkv",
+            "Panchayat S05 E04-E06 COMBiNED 1080p.mkv",
+            "Panchayat S05 E04~06 COMBiNED 1080p.mkv",
+            "Panchayat S05 Ep 4-6 COMBiNED 1080p.mkv",
+        )
+        for (name in names) {
+            val parsed = parse(name)
+            assertEquals(name, "Panchayat", parsed.title)
+            assertEquals(name, 5L, parsed.season?.toLong())
+            assertEquals(name, 4L, parsed.episode?.toLong())
+            assertEquals(name, 6L, parsed.lastEpisode?.toLong())
+        }
+        val first = parse("Panchayat S05 [E01-03] COMBiNED 1080p.mkv")
+        assertEquals(1, first.episode)
+        assertEquals(3, first.lastEpisode)
+        val single = parse("Panchayat S05 [E07] 1080p.mkv")
+        assertEquals(7, single.episode)
+        assertNull(single.lastEpisode)
+    }
+
+    @Test
+    fun `a bracketed range with garbage inside never throws and a backwards range has no last`() {
+        assertNull(parse("Panchayat S05 [E06-04] COMBiNED 1080p.mkv").lastEpisode)
+        parse("Panchayat S05 [E-] [[E04-06 ((E1-")
+        parse("S99 [E999999999999-7]")
+        parse("[E04-06]")
+        parse("S05 [" + "E1-".repeat(5000))
     }
 
     @Test
@@ -158,6 +207,20 @@ class MediaNameTest {
     }
 
     /**
+     * Many soft words in a row (HX73: the tail after each is checked in one pass now): the title
+     * ends at the first that only tags follow, and a word of the title between two keeps the first.
+     */
+    @Test
+    fun `a run of soft tags ends the title at its first word`() {
+        assertEquals("Harbour Notes", parse("Harbour Notes Tamil Telugu Hindi Malayalam Kannada Dual Audio Complete Uncut 2022 HDRip.mkv").title)
+        assertEquals("Harbour Notes", parse("Harbour Notes Tamil Telugu Hindi Malayalam Kannada Dual Audio Complete Uncut.mkv").title)
+        assertEquals("Learn Tamil Fast", parse("Learn Tamil Fast 2022 1080p.mkv").title)
+        assertEquals("Tamil Telugu Story", parse("Tamil Telugu Story Hindi Kannada 2022 1080p.mkv").title)
+        assertEquals("Tales of Tamil", parse("Tales of Tamil Telugu 2022 1080p.mkv").title)
+        assertEquals("The Final Cut", parse("The Final Cut Extended 2004 720p.mkv").title)
+    }
+
+    /**
      * A marker at the very front cannot be a boundary because cutting there would leave no title.
      */
     @Test
@@ -194,8 +257,8 @@ class MediaNameTest {
         ).forEach { name ->
             val parsed = parse(name)
             assertEquals(name, "Creative Course", parsed.title)
-            assertEquals(name, 2, parsed.season)
-            assertEquals(name, 4, parsed.episode)
+            assertEquals(name, 2L, parsed.season?.toLong())
+            assertEquals(name, 4L, parsed.episode?.toLong())
         }
     }
 
@@ -323,7 +386,7 @@ class MediaNameTest {
             val parsed = parse(name)
             assertEquals(name, "Kitchen Journal", parsed.title)
             assertNull(name, parsed.season)
-            assertEquals(name, 2, parsed.episode)
+            assertEquals(name, 2L, parsed.episode?.toLong())
             assertTrue(name, parsed.isEpisode)
         }
     }
@@ -442,8 +505,124 @@ class MediaNameTest {
         ).forEach { name ->
             val parsed = parse(name, "something else entirely S09E09")
             assertEquals(name, "Studio Sessions", parsed.title)
-            assertEquals(name, 1, parsed.season)
-            assertEquals(name, 2, parsed.episode)
+            assertEquals(name, 1L, parsed.season?.toLong())
+            assertEquals(name, 2L, parsed.episode?.toLong())
         }
+    }
+
+    @Test
+    fun `digits of other scripts never throw, whatever the name`() {
+        // Seen in the field (Sentry, 2026-11-12): \d matches a mathematical bold 02, which Int parsing refuses.
+        val names = listOf(
+            "Show - \uD835\uDFCE\uD835\uDFD0.mkv",
+            "Show \uD835\uDFD0\uD835\uDFCE\uD835\uDFCF\uD835\uDFD7 HDRip.mkv",
+            "Show [\uD835\uDFD0\uD835\uDFCE\uD835\uDFCF\uD835\uDFD7].mkv",
+            "Show 2024 \uD835\uDFCF\uD835\uDFCE 14.mkv",
+            "Show \uFF10\uFF12 - \uFF12\uFF10\uFF11\uFF19.mkv",
+            "\u0660\u0662 \u06F0\u06F2 \u0966\u0968.mp4",
+        )
+        for (name in names) {
+            MediaName.parse(name, maxYear = 2027)
+            MediaName.looseEpisode(name, maxYear = 2027)
+        }
+    }
+
+    @Test
+    fun `a file of several episodes reads its last whatever the separator`() {
+        data class Case(val name: String, val season: Int?, val first: Int?, val last: Int?)
+        val cases = listOf(
+            Case("Harbour.Notes.S01E01-E13.1080p.mkv", 1, 1, 13),
+            Case("Harbour.Notes.S01E01~E04.1080p.mkv", 1, 1, 4),
+            Case("Harbour.Notes.S01E01~04.1080p.mkv", 1, 1, 4),
+            Case("Harbour.Notes.S01E01 to E04.1080p.mkv", 1, 1, 4),
+            // "S01E01.to.04" with dots reads ".to" as a web address and drops it: only the spaced form is a range.
+            Case("Harbour Notes S01E01 to 04 1080p.mkv", 1, 1, 4),
+            Case("Harbour.Notes.S01E01 + E02.1080p.mkv", 1, 1, 2),
+            Case("Harbour.Notes.S01E01 & E02.1080p.mkv", 1, 1, 2),
+            Case("Harbour.Notes.S01E01, E02, E03.1080p.mkv", 1, 1, 3),
+            Case("Harbour.Notes.S01E01,02,03.1080p.mkv", 1, 1, 3),
+            Case("Harbour.Notes.S01E01\u2013E06.1080p.mkv", 1, 1, 6),
+            Case("Harbour.Notes.S01E01\u201306.1080p.mkv", 1, 1, 6),
+            Case("Harbour.Notes.S01E01-S01E04.1080p.mkv", 1, 1, 4),
+            Case("Harbour Notes S01E01 - E02 1080p.mkv", 1, 1, 2),
+            Case("Harbour Notes Ep 1~4 1080p.mkv", null, 1, 4),
+            Case("Harbour Notes Ep 1 to 4 1080p.mkv", null, 1, 4),
+            Case("Harbour Notes Ep 1,2,3 1080p.mkv", null, 1, 3),
+            Case("Harbour Notes Ep 1, 2, 3 1080p.mkv", null, 1, null),
+            // One episode: a resolution, a count or an out of order list is no range.
+            Case("Harbour.Notes.S01E05-720p.mkv", 1, 5, null),
+            Case("Harbour Notes S01E05 - 1080p.mkv", 1, 5, null),
+            Case("Harbour Notes S01E05, 5 Stars.mkv", 1, 5, null),
+            Case("Harbour.Notes.S01E05,03.mkv", 1, 5, null),
+            Case("Harbour.Notes.S01E05-E03.mkv", 1, 5, null),
+            Case("Harbour.Notes.S01E05 to E05.mkv", 1, 5, null),
+            Case("Harbour.Notes.S01E05.mkv", 1, 5, null),
+        )
+        for (case in cases) {
+            val parsed = parse(case.name)
+            assertEquals(case.name, case.season, parsed.season)
+            assertEquals(case.name, case.first, parsed.episode)
+            assertEquals(case.name, case.last, parsed.lastEpisode)
+        }
+    }
+
+    @Test
+    fun `several seasons in one name are no season at all`() {
+        for ((name, end) in listOf(
+            "Harbour.Notes.S01-S03.1080p.mkv" to 3,
+            "Harbour Notes S01 to S03 1080p.mkv" to 3,
+            "Harbour Notes S01~S04 Complete.mkv" to 4,
+            "Harbour Notes Seasons 1-3 1080p.mkv" to 3,
+            "Harbour Notes Season 1 to 2 1080p.mkv" to 2,
+        )) {
+            val parsed = parse(name)
+            assertEquals(name, null, parsed.season)
+            assertEquals(name, null, parsed.episode)
+            assertEquals(name, end, parsed.seasonEnd)
+            assertEquals(name, "Harbour Notes", parsed.title)
+            assertTrue(name, parsed.isSeries)
+        }
+        // One season, an episode of a season, or a bad span stays what it was.
+        assertEquals(null, parse("Harbour.Notes.S01.1080p.mkv").seasonEnd)
+        assertEquals(1, parse("Harbour.Notes.S01.1080p.mkv").season)
+        assertEquals(null, parse("Harbour.Notes.S01E01-S01E04.mkv").seasonEnd)
+        assertEquals(null, parse("Harbour.Notes.S05-S02.mkv").seasonEnd)
+        assertEquals(null, parse("Harbour.Notes.S01-S250.mkv").seasonEnd)
+    }
+
+    @Test
+    fun `a name of endless range separators is read at once`() {
+        val started = System.nanoTime()
+        for (name in listOf("1-1-1-".repeat(20_000), "E01,".repeat(20_000), "S01E01 to E02 ".repeat(5_000), "E1~2~3~".repeat(20_000))) {
+            parse(name)
+        }
+        assertTrue("took ${(System.nanoTime() - started) / 1_000_000} ms", System.nanoTime() - started < 3_000_000_000L)
+    }
+
+    @Test
+    fun `an episode code in front of the title still names the show`() {
+        // The code can lead in any order, with or without a season, and the title is what follows.
+        val cases = listOf(
+            "Ep-06 S2 Harbour Notes [Multi] [HDRip 1080p].mkv" to Triple("Harbour Notes", 2, 6),
+            "Ep 6 - Harbour Notes 720p.mkv" to Triple("Harbour Notes", null, 6),
+            "S2 Ep-06 Harbour Notes [HDRip].mkv" to Triple("Harbour Notes", 2, 6),
+            "Episode 6 Harbour Notes.mkv" to Triple("Harbour Notes", null, 6),
+            "S02E06 Harbour Notes 1080p.mkv" to Triple("Harbour Notes", 2, 6),
+            "EP06.Harbour.Notes.S02.WEB-DL.mkv" to Triple("Harbour Notes", 2, 6),
+            "Ep.06 - S02 - Harbour Notes - 720p.mkv" to Triple("Harbour Notes", 2, 6),
+        )
+        for ((name, want) in cases) {
+            val parsed = parse(name)
+            assertEquals(name, want.first, parsed.title)
+            assertEquals(name, want.second, parsed.season)
+            assertEquals(name, want.third, parsed.episode)
+        }
+    }
+
+    @Test
+    fun `a name that is only an episode code is still that episode`() {
+        assertEquals(1, parse("Episode 1.mkv").episode)
+        assertEquals(6, parse("Ep-06 S2 1080p.mkv").episode)
+        assertEquals(1, parse("S01E01 1080p.mkv").episode)
     }
 }

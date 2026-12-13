@@ -33,6 +33,17 @@ fun Strings.languageRowDetail(saved: String): String =
     }
 
 /**
+ * The language in use, named in itself, for a one-line summary such as Settings' Appearance row
+ * ("Dark · English"): the picked language, or the one "System default" resolves to, without the
+ * "System default" wording, which read oddly beside the theme.
+ */
+fun languageShortName(saved: String): String = when {
+    saved.isBlank() -> systemLanguageName() ?: Languages.find(Languages.ENGLISH)?.name ?: "English"
+    saved.equals(Languages.PSEUDO, ignoreCase = true) -> Onboarding.PSEUDO_NAME
+    else -> Languages.find(saved)?.name ?: saved
+}
+
+/**
  * The one-time "Now in Español" card's state, the same on every device: [language] is the tag
  * to announce, or null when there is nothing to say, and [dismiss] remembers it was said. See
  * [LanguageNotice] for the rule.
@@ -66,6 +77,13 @@ fun rememberLanguageNotice(settings: SettingsStore): LanguageNoticeState {
  */
 class WhatsNewState internal constructor() {
     var showing by mutableStateOf(false)
+
+    /**
+     * This launch is the first of a newer version than the last one opened (an update, not a fresh
+     * install), whether or not it has highlights: the sponsor sheet's update moment (place 8). The
+     * host clears it once it has had its look.
+     */
+    var updated by mutableStateOf(false)
 }
 
 @Composable
@@ -75,10 +93,12 @@ fun rememberWhatsNew(settings: SettingsStore, installed: String, hold: Boolean =
     LaunchedEffect(hold) {
         if (hold || decided) return@LaunchedEffect
         decided = true
-        val launch = runCatching { WhatsNew.onLaunch(settings.lastSeenVersion.first(), installed) }.getOrNull()
+        val lastSeen = runCatching { settings.lastSeenVersion.first() }.getOrNull() ?: return@LaunchedEffect
+        val launch = runCatching { WhatsNew.onLaunch(lastSeen, installed) }.getOrNull()
             ?: return@LaunchedEffect
-        launch.remember?.let { runCatching { settings.setLastSeenVersion(it) } }
+        val _ = launch.remember?.let { runCatching { settings.setLastSeenVersion(it) } }
         if (launch.show) state.showing = true
+        if (launch.remember != null && lastSeen.isNotBlank()) state.updated = true
     }
     return state
 }

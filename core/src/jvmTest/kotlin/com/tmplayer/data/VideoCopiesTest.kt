@@ -125,6 +125,82 @@ class VideoCopiesTest {
         assertEquals("S02E04", old.toMediaItem().fileName)
     }
 
+    // ---- file ids from an earlier run -------------------------------------------------------
+
+    /**
+     * A stored record keeps the TDLib file id of the run that wrote it, and the next run hands the
+     * same number to another file ([FileIdScope]). Two unrelated videos of one length, neither
+     * named with a year or an episode, so only the file id could join them.
+     */
+    private val times = video(1, 10, "Quiet Market.mp4").copy(durationSec = 2_400)
+    private val notes = video(2, 20, "Harbour Notes.mp4").copy(durationSec = 2_400)
+
+    private fun recordOf(item: MediaItem, fileId: Int, positionMs: Long, at: Long) = ResumeRecord(
+        item.chatId, item.messageId, fileId, item.title, "Films", item.sizeBytes, item.durationSec,
+        positionMs, item.durationSec * 1000L, updatedAt = at, fileName = item.fileName,
+    )
+
+    @Test
+    fun `a file id another run gave another video never makes it a copy`() {
+        // Last run: the place at 18:04 was written while the video's file id was 57.
+        val own = recordOf(times, fileId = 57, positionMs = 1_084_000, at = 100)
+        // Later, another video was watched to 5:00 while its file id was 99.
+        val stranger = recordOf(notes, fileId = 99, positionMs = 300_000, at = 200)
+        // This run, TDLib hands 99 to the first video.
+        val live = times.copy(fileId = 99)
+        assertEquals(false, VideoCopies.sameVideo(live, stranger))
+        assertEquals(1_084_000L, VideoCopies.resumeOf(live, listOf(own, stranger))?.positionMs)
+        assertEquals(1_084_000L, VideoCopies.resumeOf(live, listOf(stranger, own))?.positionMs)
+        // Its own record still matches by its message, whatever file id it kept.
+        assertEquals(true, VideoCopies.sameVideo(live, own))
+    }
+
+    @Test
+    fun `a forward stays a copy by its file name and size, whatever file id either run gave it`() {
+        // A phone clip: its name reads as no title, so only the file itself joins the two posts.
+        val clip = video(1, 30, "IMG_4471.MP4").copy(durationSec = 2_400)
+        assertNull(VideoCopies.keyOf(clip))
+        val forwarded = clip.copy(chatId = 3, messageId = 70, fileId = 12)
+        val there = recordOf(forwarded, fileId = 12, positionMs = 900_000, at = 300)
+        val own = recordOf(clip, fileId = 57, positionMs = 600_000, at = 100)
+        val live = clip.copy(fileId = 4)
+        assertEquals(true, VideoCopies.sameVideo(live, there))
+        assertEquals(900_000L, VideoCopies.resumeOf(live, listOf(own, there))?.positionMs)
+        // Another upload of that name at another size is not the same file.
+        assertEquals(false, VideoCopies.sameVideo(live, there.copy(sizeBytes = there.sizeBytes + 1)))
+        // Two unrelated clips of one name and size, but of other lengths, are two videos.
+        assertEquals(false, VideoCopies.sameVideo(live, there.copy(durationSec = 1_200)))
+        // A length unknown on either side leaves the name and size to decide.
+        assertEquals(true, VideoCopies.sameVideo(live, there.copy(durationSec = 0)))
+        assertEquals(true, VideoCopies.sameVideo(live.copy(durationSec = 0), there))
+    }
+
+    @Test
+    fun `garbage records match nothing they should not`() {
+        val live = times.copy(fileId = 0)
+        val garbage = listOf(
+            ResumeRecord(9, 9, 0, "", "", 0, 0, 300_000, 0, updatedAt = 999, fileName = ""),
+            ResumeRecord(9, 8, -1, "", "", -5, -1, -1, -1, updatedAt = Long.MAX_VALUE, fileName = null),
+            ResumeRecord(9, 7, 0, "", "", 0, 0, 300_000, 0, updatedAt = 998, fileName = "  "),
+        )
+        garbage.forEach { assertEquals(false, VideoCopies.sameVideo(live, it)) }
+        assertNull(VideoCopies.resumeOf(live, garbage))
+        // A live video with no name or size of its own matches a nameless record by nothing either.
+        val bare = times.copy(fileName = "", sizeBytes = 0, fileId = 0)
+        garbage.forEach { assertEquals(false, VideoCopies.sameVideo(bare, it)) }
+    }
+
+    @Test
+    fun `finishing a video never clears another video whose stale file id it now has`() = runBlocking {
+        val settings = store()
+        // The other video's place was written in a run where its file id was 99.
+        settings.saveResumePosition(2, 20, 1_084_000, 2_400_000, describe(notes.copy(fileId = 99), 100))
+        // This run, 99 is the first video's: its credits finish it, and its copies with it.
+        settings.saveResumePosition(1, 10, 2_350_000, 2_400_000, describe(times.copy(fileId = 99), 200))
+        assertEquals(1_084_000L, settings.resumePosition(2, 20))
+        assertEquals(listOf(20L), settings.continueWatching.first().map { it.messageId })
+    }
+
     // ---- the store, and what was stored before ----------------------------------------------
 
     @Test
@@ -181,7 +257,7 @@ class VideoCopiesTest {
     // ---- which copy plays --------------------------------------------------------------------
 
     @Test
-    fun `the pick order is chosen, on device, started, usual quality, newest`() {
+    fun `the pick order is chosen, on device, started, usual quality, then the best picture for this device`() {
         val newest = video(1, 20, "Night.Train.2019.2160p.mkv", date = 900)
         val small = video(1, 21, "Night.Train.2019.720p.mkv", date = 500)
         val full = video(1, 22, "Night.Train.2019.1080p.mkv", date = 400)
@@ -194,7 +270,8 @@ class VideoCopiesTest {
         val remote = all - kept
         assertEquals(small, VideoCopies.pick(remote, started = { it == small }, habit = habit))
         assertEquals(full, VideoCopies.pick(remote, habit = habit))
-        assertEquals(newest, VideoCopies.pick(remote))
+        // Nothing else to go on: the tallest picture a phone shows in full, not the newest post (a television takes the 4K one).
+        assertEquals(full, VideoCopies.pick(remote))
         // A pick that no longer exists (the message was deleted) is passed over.
         assertEquals(full, VideoCopies.pick(remote, chosen = "1:999", habit = habit))
     }
@@ -270,5 +347,31 @@ class VideoCopiesTest {
         assertEquals(1080, VideoCopies.heightOf(bare))
         assertEquals("1080p", bare.copyQuality())
         assertEquals("HDRip", MediaFacts.of(bare).source)
+    }
+
+    @Test
+    fun `the page's quality badge names the copy as the copy line does`() {
+        // The name says 1080p while Telegram states 1280 x 720: the stated size decides (HX38,
+        // 2026-10-31), one answer for the badge, the copies list and the order.
+        val copy = video(1, 70, "Night Train 2019 1080p WEBRip x265.mkv", width = 1280, height = 720)
+        assertEquals("720p", VideoCopies.qualityLabel(copy))
+        assertEquals(copy.copyQuality(), VideoCopies.qualityLabel(copy))
+        assertEquals("720p", GlobalSearch.qualityOf(copy))
+        // Only the stated size: it decides, a scope 4K film included.
+        assertEquals("720p", VideoCopies.qualityLabel(video(1, 71, "Night Train.mkv", width = 1280, height = 720)))
+        assertEquals("4K", VideoCopies.qualityLabel(video(1, 72, "Night Train.mkv", width = 3840, height = 1600)))
+        // Nothing to go on: no badge, and the copy line falls back to the size.
+        assertNull(VideoCopies.qualityLabel(video(1, 73, "Night Train.mkv")))
+    }
+
+    @Test
+    fun `a search card counts files as the page counts versions`() {
+        val one = video(1, 80, "Night Train 2019 1080p.mkv")
+        // The same file forwarded to a second chat: one version, though two posts.
+        val forwarded = one.copy(chatId = 2, messageId = 81)
+        val other = video(1, 82, "Night Train 2019 720p.mkv", size = 500L shl 20)
+        val group = ResultGroup("night train", listOf(one, forwarded, other))
+        assertEquals(2, group.fileCount)
+        assertEquals(VideoCopies.distinctFiles(group.asItem().versions).size, group.fileCount)
     }
 }

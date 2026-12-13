@@ -54,6 +54,23 @@ object DownloadIndex {
         return FileState.Present
     }
 
+    /**
+     * Whether a missing download's folder is gone too ([com.tmplayer.data.DownloadPlace.FolderGone]):
+     * what an unplugged drive or a folder moved elsewhere looks like, said as such rather than as
+     * a file taken (HX21). False for a record with no path, or whose file is there.
+     */
+    fun folderGone(record: ResumeRecord, exists: (File) -> Boolean = File::exists): Boolean {
+        val file = File(record.localPath ?: return false)
+        if (exists(file)) return false
+        val folder = file.parentFile ?: return false
+        return com.tmplayer.data.StaleEntries.downloadPlace(
+            fileThere = false,
+            length = 0,
+            recordedSize = record.sizeBytes,
+            folderThere = exists(folder),
+        ) == com.tmplayer.data.DownloadPlace.FolderGone
+    }
+
     /** The file of the download for this message, if there is one and it is whole. */
     suspend fun fileFor(settings: SettingsStore, chatId: Long, messageId: Long): File? = withContext(Dispatchers.IO) {
         val record = runCatching { settings.downloadRecord(chatId, messageId) }.getOrNull() ?: return@withContext null
@@ -79,9 +96,9 @@ object DownloadIndex {
             }
         } else {
             val id = runCatching { Td.currentFileId(record.chatId, record.messageId, record.fileId) }.getOrDefault(record.fileId)
-            runCatching { Td.deleteFile(id) }
+            val _ = runCatching { Td.deleteFile(id) }
         }
-        runCatching { settings.forgetDownload(record.chatId, record.messageId) }
+        val _ = runCatching { settings.forgetDownload(record.chatId, record.messageId) }
         true
     }
 
@@ -98,6 +115,16 @@ object DownloadIndex {
         records.sumOf { r -> r.localPath?.let(::File)?.takeIf { it.isFile }?.length() ?: 0L }
 
     /**
+     * What one download holds on the disk now: its file in the folder, or, from before the folder,
+     * what TDLib has of it. Not the size Telegram gives, which a part file or a file gone is not.
+     */
+    suspend fun bytesHeld(record: ResumeRecord): Long = withContext(Dispatchers.IO) {
+        record.localPath?.let { path -> return@withContext File(path).takeIf { it.isFile }?.length() ?: 0L }
+        val id = runCatching { Td.currentFileId(record.chatId, record.messageId, record.fileId) }.getOrDefault(record.fileId)
+        runCatching { Td.localDownloadedBytes(id) }.getOrDefault(0L)
+    }
+
+    /**
      * Where a legacy record's file is in TDLib's cache: complete, part way, or not there. Asked per
      * row, since only TDLib knows.
      */
@@ -110,6 +137,11 @@ object DownloadIndex {
 
     private val _unlisted = MutableStateFlow<List<File>>(emptyList())
 
+    init {
+        // The last scan was of the profile left's folder (HX88): nothing of it is offered to the next.
+        com.tmplayer.data.Accounts.onSwitch { _unlisted.value = emptyList() }
+    }
+
     /**
      * Files in the Downloads folder that no record names, from the last [scan]: left by an earlier
      * install, dropped in by hand, or adopted with a storage location TMPlayer used before.
@@ -117,7 +149,7 @@ object DownloadIndex {
     val unlisted: StateFlow<List<File>> = _unlisted.asStateFlow()
 
     /** Looks through [dir] for files the index does not name, and publishes them to [unlisted]. */
-    suspend fun scan(settings: SettingsStore, dir: File = DesktopPaths.downloadsDir): List<File> = withContext(Dispatchers.IO) {
+    suspend fun scan(settings: SettingsStore, dir: File = DesktopPaths.profileDownloadsDir): List<File> = withContext(Dispatchers.IO) {
         val records = runCatching { settings.downloadsNow() }.getOrDefault(emptyList())
         unlistedIn(dir, records).also { _unlisted.value = it }
     }

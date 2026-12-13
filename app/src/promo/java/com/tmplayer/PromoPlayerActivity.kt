@@ -28,7 +28,6 @@ import com.tmplayer.player.PlayerControls
 import com.tmplayer.player.PlayerEpisodes
 import com.tmplayer.player.NextUpCard
 import com.tmplayer.player.PlayerFeedback
-import com.tmplayer.player.PlayerTvMenu
 import com.tmplayer.player.label
 import com.tmplayer.player.TapZone
 import com.tmplayer.player.SubtitleStyle
@@ -45,7 +44,7 @@ import androidx.media3.common.C
  * so the transport can be captured and checked without a Telegram account or a video file.
  *
  *     adb shell am start -n com.tmplayer.promo/com.tmplayer.PromoPlayerActivity \
- *         [--ez tv true] [--ez playing true] [--es feedback ripple|level|scrub|hold|jump|offer|hint]
+ *         [--ez tv true] [--ez playing true] [--es feedback ripple|level|scrub|hold|jump|offer|hint|stutter|passed|ask] [--es lighter 480p]
  *         [--ez nextup true] [--ez menu true] [--ez overflow true] [--ez trickplay true] [--el scrub_at 1265000]
  *         [--es picker subtitles|online] [--ez subtitles true]
  *         [--es online signed_out|signed_in|quota|expired|unavailable|empty|offline|subdl|none|live]
@@ -55,7 +54,7 @@ import androidx.media3.common.C
  * opens on (S01E04 otherwise). The Episodes button is on the row either way; a hold or long press
  * on a row really marks it, in memory.
  *
- * `nextup` raises the next-up card over the bare picture, `menu` the television's More menu,
+ * `nextup` raises the next-up card over the bare picture, `menu` More options (the side panel),
  * `jump` the remote's side figure for a ten second jump. The stand-in player really plays and
  * pauses, so on a television OK on the focused bar and the play key show the paused cue.
  *
@@ -104,7 +103,7 @@ class PromoPlayerActivity : FragmentActivity(), TrackPickerHost {
         findViewById<View>(R.id.status_overlay).visibility = View.GONE
         findViewById<FrameLayout>(R.id.playback_container).addView(
             ImageView(this).apply {
-                setImageResource(R.drawable.demo_coast)
+                setImageResource(R.drawable.promo_harbour_lines_backdrop)
                 scaleType = ImageView.ScaleType.CENTER_CROP
             },
         )
@@ -128,8 +127,22 @@ class PromoPlayerActivity : FragmentActivity(), TrackPickerHost {
             onPlayEpisode = {},
             onEpisodes = { openPromoEpisodes() },
         )
+        // The TV's wall clock reads the device's time, so a capture would carry whatever minute it
+        // was taken; this pins the controls' clock to 9:30, the time the Play shots' status bars
+        // show (Android's marketing time).
+        findViewById<android.widget.TextView>(R.id.controls_clock)?.let { clock ->
+            val pinned = "9:30"
+            clock.text = pinned
+            clock.addTextChangedListener(object : android.text.TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+                override fun afterTextChanged(s: android.text.Editable?) {
+                    if (s?.toString() != pinned) clock.text = pinned
+                }
+            })
+        }
         controls.setEpisodesAvailable(true)
-        controls.setTitle("The Coast", "S01E04 · Nature Channel · 1.4 GB")
+        controls.setTitle("The Coast", "S01E04 · Nature Videos · 1.4 GB")
         controls.setEpisodes(demoEpisode(3), demoEpisode(5), L.playerPreviousUp("S01E03"), L.playerNextUp("S01E05"), "S01E03", "S01E05")
         controls.timeoutMs = 0
         // `--ez trickplay true`: scrub thumbnails from a fake download of the first 1,520 seconds,
@@ -178,6 +191,34 @@ class PromoPlayerActivity : FragmentActivity(), TrackPickerHost {
                     controls.hideNow()
                     feedback.offer(L.playerResumingFrom("13:54"), L.playerStartOver) {}
                 }
+                // HX2's lines: the watchdog's offer, the smoother copy played instead, and the
+                // question before a copy too heavy for this device.
+                "stutter" -> {
+                    controls.hideNow()
+                    feedback.offer(
+                        L.playerStutterOffer(quality = "720p", device = if (tv) "tv" else "phone"),
+                        L.playerStutterSwitch,
+                        holdMs = 60_000L,
+                        focus = tv,
+                    ) {}
+                }
+                "passed" -> {
+                    controls.hideNow()
+                    feedback.offer(
+                        L.playerSmootherCopyPlaying(quality = "720p", heavy = "1080p", device = if (tv) "tv" else "phone"),
+                        L.commonChange,
+                        holdMs = 60_000L,
+                        focus = tv,
+                    ) {}
+                }
+                "ask" -> {
+                    controls.hideNow()
+                    com.tmplayer.player.PlayerSheets(this, findViewById(R.id.player_root)) {}.showHeavyAsk(
+                        "AV1 10-bit",
+                        if (tv) "tv" else "phone",
+                        intent.getStringExtra("lighter"),
+                    ) { _, _ -> }
+                }
                 "hint" -> {
                     controls.hideNow()
                     // As the first playback says it: the remote's keys on a television, the
@@ -211,26 +252,10 @@ class PromoPlayerActivity : FragmentActivity(), TrackPickerHost {
                 if (tv) card.play.requestFocus()
             }
             if (intent.getBooleanExtra("episodes", false)) openPromoEpisodes()
-            if (intent.getBooleanExtra("menu", false)) {
-                PlayerTvMenu(
-                    activity = this,
-                    root = findViewById(R.id.player_root),
-                    title = { "The Coast S01E04" },
-                    pictureInPicture = { true },
-                    onEntry = {},
-                    onClosed = {},
-                ).open()
-            }
-            // `--ez overflow true`: the phone's overflow, built from the same entries as the player's.
-            if (intent.getBooleanExtra("overflow", false) && !tv) {
-                val popup = android.widget.PopupMenu(this, findViewById(R.id.control_more), android.view.Gravity.END)
-                com.tmplayer.player.PlayerMenu.phoneEntries(
-                    pictureInPicture = true,
-                    openInAnotherApp = true,
-                    saveToDownloads = true,
-                    markWatched = true,
-                ).forEachIndexed { order, entry -> popup.menu.add(0, entry.ordinal, order, entry.label()) }
-                popup.show()
+            // `--ez menu true` (or `overflow`, its old name on the phone): More options, the panel
+            // the player's ⋮ opens, over a stand-in for the player's state.
+            if (intent.getBooleanExtra("menu", false) || intent.getBooleanExtra("overflow", false)) {
+                com.tmplayer.player.PlayerMorePanel(this, findViewById(R.id.player_root), PromoMoreHost(tv)).open()
             }
             // `--es picker subtitles` opens the subtitle picker, `online` its "Search online" list.
             when (intent.getStringExtra("picker")) {
@@ -369,21 +394,22 @@ class PromoPlayerActivity : FragmentActivity(), TrackPickerHost {
      */
     private class PromoThumbnails(private val activity: FragmentActivity) : com.tmplayer.player.ScrubThumbnails {
         private val pictures = intArrayOf(
-            R.drawable.demo_coast, R.drawable.demo_forest, R.drawable.demo_workshop,
+            R.drawable.promo_harbour_lines_backdrop, R.drawable.demo_forest, R.drawable.demo_workshop,
             R.drawable.demo_kitchen, R.drawable.demo_birthday, R.drawable.demo_tutorial,
         )
         private val size = 1_400_000_000L
         private val duration = 2_634_000L
         private val spans = listOf(com.tmplayer.data.Trickplay.Span(0, size * 1_520_000 / duration))
 
-        override fun request(positionMs: Long, onFrame: (android.graphics.Bitmap?) -> Unit) {
+        override fun request(positionMs: Long, onFrame: (com.tmplayer.player.ScrubFrame?) -> Unit) {
             if (!com.tmplayer.data.Trickplay.covered(positionMs, duration, size, spans, complete = false)) {
                 onFrame(null)
                 return
             }
-            val slot = (com.tmplayer.data.Trickplay.bucketMs(positionMs) / com.tmplayer.data.Trickplay.STEP_MS).toInt()
+            val at = com.tmplayer.data.Trickplay.bucketMs(positionMs)
+            val slot = (at / com.tmplayer.data.Trickplay.STEP_MS).toInt()
             val bitmap = android.graphics.BitmapFactory.decodeResource(activity.resources, pictures[slot % pictures.size])
-            onFrame(bitmap)
+            onFrame(bitmap?.let { com.tmplayer.player.ScrubFrame(it, at, exact = true) })
         }
 
         override fun release() = Unit
@@ -436,4 +462,59 @@ class PromoPlayerActivity : FragmentActivity(), TrackPickerHost {
             return Futures.immediateVoidFuture()
         }
     }
+}
+
+/** The More panel's stand-in for the player: a video playing, nothing marked yet. */
+private class PromoMoreHost(override val tv: Boolean) : com.tmplayer.player.PlayerMoreHost {
+    private var shape = com.tmplayer.player.VideoScale.Fit
+    private var speed = 1f
+    private var boost = false
+    override fun title() = "The Coast S01E04"
+    override fun sideways() = true
+    override fun phoneEntries() = com.tmplayer.player.PlayerMenu.phoneEntries(
+        pictureInPicture = true,
+        openInAnotherApp = true,
+        saveToDownloads = true,
+        markWatched = true,
+        saveFrame = true,
+        pictureShape = true,
+    )
+    override fun tvEntries() = com.tmplayer.player.PlayerMenu.tvEntries(
+        pictureInPicture = true,
+        saveToDownloads = true,
+        markWatched = true,
+        pictureShape = true,
+    )
+    override fun shape() = shape
+    override fun speed() = speed
+    override fun skipSilence() = false
+    override fun stereo() = com.tmplayer.player.Stereo3d.OFF
+    override fun stereoTagged(): com.tmplayer.player.Stereo3d.Layout? = null
+    override fun stereoDetail(): String? = null
+    override fun volumeBoost() = boost
+    override fun nightMode() = false
+    override fun evenVolume() = true
+    override fun sleepDetail(): String? = null
+    override fun sleepChoice(): Int? = null
+    override fun loop(): com.tmplayer.player.AbLoop? = null
+    override fun chapter(): String? = null
+    override fun watched() = false
+    override fun bookmarks(): com.tmplayer.player.BookmarkSheetActions? = null
+    override fun playbackDetails() = "The Coast S01E04" to listOf("1920 x 1080, 23.976 fps", "Video codec: avc")
+    override fun onPhoneEntry(entry: com.tmplayer.player.PhoneMenuEntry) {
+        if (entry == com.tmplayer.player.PhoneMenuEntry.VolumeBoost) boost = !boost
+    }
+    override fun onTvEntry(entry: com.tmplayer.player.PlayerMenuEntry) {
+        if (entry == com.tmplayer.player.PlayerMenuEntry.VolumeBoost) boost = !boost
+    }
+    override fun setShape(scale: com.tmplayer.player.VideoScale) {
+        shape = scale
+    }
+    override fun setSpeed(speed: Float) {
+        this.speed = speed
+    }
+    override fun setSkipSilence(on: Boolean) = Unit
+    override fun setStereo(next: com.tmplayer.player.Stereo3d) = null to next
+    override fun setSleep(minutes: Int?) = Unit
+    override fun closed() = Unit
 }

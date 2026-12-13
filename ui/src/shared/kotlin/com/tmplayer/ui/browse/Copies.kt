@@ -62,6 +62,18 @@ import com.tmplayer.ui.theme.Tone
 import com.tmplayer.ui.theme.focusRing
 
 /**
+ * What a "delete this download" confirmation says for [item]. For one version of an episode that has
+ * others it names the version and says that only it goes (the episode's other versions and its
+ * watched mark stay); otherwise the usual line.
+ */
+fun removeDownloadMessage(item: MediaItem, s: Messages): String =
+    if (com.tmplayer.data.EpisodeVersions.hasOtherVersions(item)) {
+        s.gridRemoveDownloadVersionMessage(title = item.title, version = com.tmplayer.data.EpisodeVersions.labelOf(item))
+    } else {
+        s.gridRemoveDownloadMessage(item.title)
+    }
+
+/**
  * One copy's name on a line of its own: its quality and codec, "1080p  ·  HEVC", or its size
  * where the name and Telegram say nothing about the picture.
  */
@@ -92,7 +104,16 @@ fun copySound(copy: MediaItem, locale: java.util.Locale = java.util.Locale.getDe
  * did not already give it), the length, when it was posted, the chat where the copies span more
  * than one, whether it is on this device and whether its chat allows saving.
  */
-fun copyDetail(copy: MediaItem, s: Messages, chatTitle: String?, started: Boolean = false): String = listOfNotNull(
+fun copyDetail(
+    copy: MediaItem,
+    s: Messages,
+    chatTitle: String?,
+    started: Boolean = false,
+    /** The copies listed with it, for [copyFit]. */
+    among: List<MediaItem> = emptyList(),
+): String = listOfNotNull(
+    copyBest(copy, s, among),
+    copyFit(copy, s, among),
     copy.sizeBytes.takeIf { it > 0 && VideoCopies.heightOf(copy) != null }?.let { s.formatter.size(it) },
     copy.durationSec.takeIf { it > 0 }?.let { s.formatter.duration(it.toLong()) },
     copy.date.takeIf { it > 0 }?.let { s.detailCopyPosted(s.formatter.date(it * 1000L)) },
@@ -105,6 +126,31 @@ fun copyDetail(copy: MediaItem, s: Messages, chatTitle: String?, started: Boolea
     s.detailCopyStarted.takeIf { started },
     s.detailCopyNoSaving.takeIf { !copy.canBeSaved },
 ).joinToString("  ·  ")
+
+/**
+ * "Best for this device" on the copy the app plays when nothing else decides ([VideoCopies.bestForDevice]),
+ * only where [among] holds two copies that differ in picture, so a list of equals says nothing. The
+ * viewer's own pick, a download or a started copy may be the one playing instead; the tag still names
+ * the best, and choosing another row is the switch.
+ */
+fun copyBest(copy: MediaItem, s: Messages, among: List<MediaItem>): String? {
+    if (among.size < 2) return null
+    val heights = among.mapNotNull { VideoCopies.heightOf(it) }.distinct()
+    if (heights.size < 2) return null
+    return if (VideoCopies.bestForDevice(among)?.id == copy.id) s.detailCopyBest else null
+}
+
+/**
+ * Whether this device plays [copy] smoothly, as far as its name says (HX2,
+ * [VideoCopies.playsSmoothlyHere]): "May stutter on this TV" for a copy it can only decode slowly,
+ * and "Smooth on this TV" for the others, but only where [among] holds one that may stutter, so a
+ * list where every copy plays well says nothing about it. Null where nothing is known.
+ */
+fun copyFit(copy: MediaItem, s: Messages, among: List<MediaItem>): String? {
+    val smooth = VideoCopies.playsSmoothlyHere(copy) ?: return null
+    if (!smooth) return s.detailCopyMayStutter(VideoCopies.deviceWord)
+    return if (among.any { VideoCopies.playsSmoothlyHere(it) == false }) s.detailCopySmooth(VideoCopies.deviceWord) else null
+}
 
 /**
  * The chat each copy of [item] is in, by name: [chatTitle] for the
@@ -176,35 +222,90 @@ internal fun Versions(
         }
     }
     if ((sheet != null || tv) && open) {
-        val cover = rememberCover(item)
-        val wide = com.tmplayer.ui.online.rememberMeta(item, showOnly = true)?.wideUrl
-        val art = rememberArtItem(item)
-        val source = remember(item.id, art, cover, wide) {
-            com.tmplayer.ui.components.BackdropSource(art.miniThumbnail, art.thumbnailFileId, cover, wide)
-        }
-        if (tv) {
-            TvCopiesPage(
+        CopiesOverlay(item, files, chatTitle, tv, onClose = { open = false }, list = list)
+    }
+}
+
+/**
+ * The copies list over the page: a phone's and the desktop's full screen sheet, a television's page
+ * of its own, the video's picture and title at its top. Shared by [Versions] (a film's page) and
+ * [VersionsPicker] (an episode's chip). Without a sheet host to put the list in, the page is used.
+ */
+@Composable
+private fun CopiesOverlay(
+    item: MediaItem,
+    files: List<Pair<MediaItem, List<MediaItem>>>,
+    chatTitle: String,
+    tv: Boolean,
+    onClose: () -> Unit,
+    list: @Composable (Boolean, androidx.compose.ui.focus.FocusRequester?) -> Unit,
+) {
+    val s = LocalStrings.current
+    val sheet = com.tmplayer.ui.components.LocalSheetHost.current?.takeIf { !tv }
+    val cover = rememberCover(item)
+    val wide = com.tmplayer.ui.online.rememberMeta(item, showOnly = true)?.wideUrl
+    val art = rememberArtItem(item)
+    val source = remember(item.id, art, cover, wide) {
+        com.tmplayer.ui.components.BackdropSource(art.miniThumbnail, art.thumbnailFileId, cover, wide)
+    }
+    if (sheet == null) {
+        TvCopiesPage(
+            source = source,
+            title = SeriesShelf.tileTitle(item),
+            subtitle = copiesSubtitle(item, files, chatTitle, s),
+            onClose = onClose,
+            list = { focus -> list(false, focus) },
+        )
+        return
+    }
+    sheet.Sheet(onDismiss = onClose, fullScreen = true) {
+        // As tall as the list, so a host that is not the whole screen (the desktop's centred
+        // card) is no taller than it needs to be; a full screen sheet fills the rest itself.
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+            CopiesHeader(
                 source = source,
                 title = SeriesShelf.tileTitle(item),
                 subtitle = copiesSubtitle(item, files, chatTitle, s),
-                onClose = { open = false },
-                list = { focus -> list(false, focus) },
+                onClose = onClose,
             )
-            return
+            Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 24.dp)) { list(false, null) }
         }
-        sheet!!.Sheet(onDismiss = { open = false }, fullScreen = true) {
-            // As tall as the list, so a host that is not the whole screen (the desktop's centred
-            // card) is no taller than it needs to be; a full screen sheet fills the rest itself.
-            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
-                CopiesHeader(
-                    source = source,
-                    title = SeriesShelf.tileTitle(item),
-                    subtitle = copiesSubtitle(item, files, chatTitle, s),
-                    onClose = { open = false },
-                )
-                Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 24.dp)) { list(false, null) }
-            }
-        }
+    }
+}
+
+/**
+ * An episode's versions, chosen from its chip (issue #43): [item] is the version now playing, with
+ * the episode's other versions in [MediaItem.versions]. The same list as a film's page
+ * ([CopyChooser]: quality groups, the one playing marked): a sheet on a phone, a page on a
+ * television (focus on the chosen one, Back closes) and a card on the desktop. [onPick] is handed
+ * the version chosen, once; choosing the one already playing only closes.
+ */
+@Composable
+fun VersionsPicker(
+    item: MediaItem,
+    onDismiss: () -> Unit,
+    onPick: (MediaItem) -> Unit,
+    chatTitle: String = "",
+    started: (MediaItem) -> Boolean = { false },
+    /** The episode is watched (in any version): every version row says Watched. */
+    watched: Boolean = false,
+) {
+    val files = remember(item.versions) { VideoCopies.distinctFiles(item.versions) }
+    if (files.size <= 1) return
+    CopiesOverlay(item, files, chatTitle, tv = !isTouch(), onClose = onDismiss) { withHeader, focus ->
+        CopyChooser(
+            header = withHeader,
+            item = item,
+            files = files,
+            chatTitle = chatTitle,
+            started = started,
+            watched = watched,
+            chosenFocus = focus,
+            onChoose = { copy ->
+                onDismiss()
+                if (copy.id != item.id) onPick(copy.asVersion(item))
+            },
+        )
     }
 }
 
@@ -240,12 +341,11 @@ private fun TvCopiesPage(
             ) { Column(Modifier.widthIn(max = 760.dp)) { list(chosen) } }
         }
     }
+    val pause = com.tmplayer.ui.components.LocalFocusPause.current
     androidx.compose.runtime.LaunchedEffect(Unit) {
-        // The dialog's window takes a frame or two to be laid out and handed the focus.
-        repeat(5) {
-            kotlinx.coroutines.delay(60)
-            if (runCatching { chosen.requestFocus() }.isSuccess) return@LaunchedEffect
-        }
+        // The dialog's window takes a frame or two to be laid out and handed the focus: ask for the
+        // version playing, again after a pause where the window refuses (it has no focus yet).
+        com.tmplayer.ui.components.requestFocusWhenReady(chosen, pause)
     }
 }
 
@@ -337,17 +437,17 @@ private fun CopyChooser(
     files: List<Pair<MediaItem, List<MediaItem>>>,
     chatTitle: String,
     started: (MediaItem) -> Boolean,
+    /** Every row says Watched (an episode watched in any version is watched in all). */
+    watched: Boolean = false,
     /** Put on the copy that plays, for a remote to land on when the list opens. */
     chosenFocus: androidx.compose.ui.focus.FocusRequester? = null,
     onChoose: (MediaItem) -> Unit,
 ) {
     val s = LocalStrings.current
     val rows = remember(files, item.id) {
+        // Best first by the one rule the versions list in core shares: height, bitrate, size ([EpisodeVersions.byQuality]).
         files.map { (lead, same) -> (same.firstOrNull { it.id == item.id } ?: lead) to same }
-            .sortedWith(
-                compareByDescending<Pair<MediaItem, List<MediaItem>>> { VideoCopies.heightOf(it.first) ?: 0 }
-                    .thenByDescending { it.first.sizeBytes },
-            )
+            .sortedWith { a, b -> com.tmplayer.data.EpisodeVersions.byQuality.compare(a.first, b.first) }
     }
     val datesDiffer = remember(rows) { rows.map { it.first.date / 86_400 }.distinct().size > 1 }
     val chatOf: (MediaItem) -> String? = { copyChat(it, item, chatTitle) }
@@ -414,6 +514,7 @@ private fun CopyChooser(
                         copySound(copy),
                     ).joinToString("  ·  "),
                     facts = listOfNotNull(
+                        copyFit(copy, s, rows.map { it.first }),
                         copy.durationSec.takeIf { it > 0 }?.let { s.formatter.duration(it.toLong()) },
                         copy.date.takeIf { datesDiffer && it > 0 }?.let { s.detailCopyPosted(s.formatter.date(it * 1000L)) },
                         chatOf(copy)?.takeIf { chats.size > 1 }?.let { s.detailCopyFrom(it) },
@@ -422,7 +523,8 @@ private fun CopyChooser(
                             MediaItem.Locality.Cached -> s.detailCopyOnDevice
                             MediaItem.Locality.Remote -> null
                         },
-                        s.detailCopyStarted.takeIf { same.any(started) },
+                        s.seriesWatchedLabel.takeIf { watched },
+                        s.detailCopyStarted.takeIf { same.any(started) && !watched },
                         postedAgain(same, s),
                     ).joinToString("  ·  "),
                     chosen = picked?.let { id -> same.any { it.id == id } } ?: same.any { it.id == item.id },
@@ -447,6 +549,8 @@ private fun CopyOption(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     focusRequester: androidx.compose.ui.focus.FocusRequester? = null,
+    /** What a screen reader calls it: the copy's quality, or for Telegram's own copies of one file, each one's own name. */
+    name: String = copyHeading(copy),
 ) {
     val s = LocalStrings.current
     val tv = !isTouch()
@@ -468,7 +572,7 @@ private fun CopyOption(
             .focusRing(focused, shape)
             .semantics {
                 selected = chosen
-                contentDescription = s.seriesCopy(copyHeading(copy))
+                contentDescription = s.seriesCopy(name)
             }
             .clickable(interactionSource = interactions, indication = if (tv) null else androidx.compose.foundation.LocalIndication.current, role = Role.RadioButton, onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 12.dp),
@@ -694,9 +798,59 @@ fun TelegramQualityLine(item: MediaItem) {
                         chosen = playing == q,
                         onClick = { pick(q.height) },
                         modifier = Modifier.riseIn(row++, enabled = touch),
+                        name = s.detailTelegramQuality(com.tmplayer.data.TelegramQualities.label(q.height)),
                     )
                 }
             }
         }
     }
+}
+
+/**
+ * One plain line for each tag the listed [copies] carry in their names (WEB-DL, HDRip, AV1, HEVC,
+ * HDR...), source first, then the format, then the colour range, each once, in the order a copy
+ * first shows it. The Copies list reads like a spec sheet to someone who never met "WEB-DL", and
+ * rows that differ only by size gave no hint which to pick (T5). Tags no line knows are left out.
+ */
+fun copyTagNotes(copies: List<MediaItem>, s: Messages): List<String> {
+    val facts = copies.map { MediaFacts.read(it.fileName.ifBlank { it.title }, it.width, it.height) }
+    val notes = ArrayList<String>()
+    fun note(line: String?) {
+        if (line != null && line !in notes) notes.add(line)
+    }
+    facts.forEach { f ->
+        note(
+            when (f.source) {
+                "WEB-DL" -> s.detailCopyTagWebDl
+                "WEBRip" -> s.detailCopyTagWebrip
+                "Blu-ray" -> s.detailCopyTagBluray
+                "HDTV" -> s.detailCopyTagHdtv
+                "HDRip" -> s.detailCopyTagHdrip
+                "DVD" -> s.detailCopyTagDvd
+                else -> null
+            },
+        )
+    }
+    facts.forEach { f ->
+        note(
+            when (val codec = f.videoCodec) {
+                "HEVC" -> s.detailCopyTagHevc
+                "H.264" -> s.detailCopyTagH264
+                "AV1" -> s.detailCopyTagAv1
+                "VP9" -> s.detailCopyTagVp9
+                "XviD", "DivX" -> s.detailCopyTagOldCodec(codec)
+                else -> null
+            },
+        )
+    }
+    facts.forEach { f ->
+        note(
+            when (val range = f.dynamicRange) {
+                "Dolby Vision" -> s.detailCopyTagDolbyVision
+                "HDR10+", "HDR10", "HDR" -> s.detailCopyTagHdr(range)
+                else -> null
+            },
+        )
+    }
+    return notes
 }

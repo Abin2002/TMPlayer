@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -29,6 +30,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
@@ -36,9 +38,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.tmplayer.data.ChatInfo
 import com.tmplayer.data.ChatKind
-import com.tmplayer.data.ChatRepository
-import com.tmplayer.data.Td
 import com.tmplayer.i18n.L
+import com.tmplayer.ui.components.ToastKind
 import com.tmplayer.ui.components.ChoiceSheet
 import com.tmplayer.ui.components.MediaPreview
 import com.tmplayer.ui.components.PhoneSheet
@@ -48,7 +49,6 @@ import com.tmplayer.ui.components.showMessage
 import com.tmplayer.ui.i18n.LocalStrings
 import com.tmplayer.ui.icons.TmIcons
 import com.tmplayer.ui.theme.Tone
-import kotlinx.coroutines.launch
 
 /**
  * A chat's info: its large picture, its name, what kind of chat it is and how many members or
@@ -83,7 +83,7 @@ fun ChatInfoSheet(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 ChatInfoBody(info, title, photoFileId, miniThumbnail, touch = true)
-                JoinChatButton(info, load)
+                JoinChatButton(info)
                 ChatInfoFailed(load)
             }
         }
@@ -94,7 +94,7 @@ fun ChatInfoSheet(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 ChatInfoBody(info, title, photoFileId, miniThumbnail, touch = false)
-                JoinChatButton(info, load)
+                JoinChatButton(info)
                 ChatInfoFailed(load)
             }
         }
@@ -102,48 +102,32 @@ fun ChatInfoSheet(
 }
 
 /**
- * Join, for a public group or channel seen through its @username and not yet joined (CP79). The
- * press is the confirm: the sheet above it is the preview. It turns into a spinner while Telegram
- * answers, and the sheet reloads once joined, so the button goes.
+ * Open in Telegram, for a public group or channel seen through its @username and not yet joined
+ * (CP79). This app never joins it (HX30): Telegram does, once the viewer presses this.
  */
 @Composable
-private fun JoinChatButton(info: ChatInfo?, load: ChatInfoLoad) {
+private fun JoinChatButton(info: ChatInfo?) {
     if (info == null || !info.canJoin) return
     val s = LocalStrings.current
     val context = LocalContext.current
-    val scope = androidx.compose.runtime.rememberCoroutineScope()
-    var joining by androidx.compose.runtime.remember(info.summary.id) { androidx.compose.runtime.mutableStateOf(false) }
-    val label = when {
-        info.joinByRequest -> s.linkRequestJoin
-        info.summary.kind == ChatKind.Channel -> s.linkJoinChannel
-        else -> s.linkJoinGroup
-    }
+    val link = info.link ?: return
     com.tmplayer.ui.components.TmButton(
-        onClick = {
-            if (joining) return@TmButton
-            joining = true
-            scope.launch {
-                val outcome = runCatching {
-                    val session = Td.awaitConnectedSessionOrNull() ?: return@runCatching com.tmplayer.data.JoinOutcome.Refused(com.tmplayer.data.Failures.OFFLINE)
-                    com.tmplayer.data.TelegramLinkActions(session.client).joinPublic(info.summary.id)
-                }.getOrElse { com.tmplayer.data.JoinOutcome.Refused(com.tmplayer.data.Failures.humanise(it)) }
-                joining = false
-                showMessage(context, when (outcome) {
-                    is com.tmplayer.data.JoinOutcome.Joined -> L.linkJoined(info.summary.title)
-                    com.tmplayer.data.JoinOutcome.RequestSent -> L.linkRequestSent
-                    is com.tmplayer.data.JoinOutcome.Refused -> outcome.reason
-                })
-                if (outcome is com.tmplayer.data.JoinOutcome.Joined) load.retry()
-            }
-        },
-        loading = joining,
-        busyLabel = s.linkJoining,
+        onClick = { openLink(context, link) },
     ) {
-        Icon(TmIcons.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+        Icon(TmIcons.OpenExternal, contentDescription = null, modifier = Modifier.size(18.dp))
         Spacer(Modifier.width(8.dp))
-        Text(label)
+        Text(s.linkOpenInTelegram)
     }
 }
+
+/**
+ * Opens [link] in whatever handles it (Telegram, or a browser). A phone with neither, or one that
+ * refuses, says so instead of crashing the app on the press. True when something opened.
+ */
+internal fun openLink(context: Context, link: String): Boolean =
+    runCatching {
+        context.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(link)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }.onFailure { showMessage(context, L.gridNoAppOpens, ToastKind.Error, byPress = true) }.isSuccess
 
 /** The rest could not be loaded: said, with Try again, so a failure does not pass for a wait. */
 @Composable
@@ -155,7 +139,7 @@ private fun ChatInfoFailed(load: ChatInfoLoad) {
 }
 
 @Composable
-private fun ChatInfoBody(info: ChatInfo?, title: String, photoFileId: Int, miniThumbnail: ByteArray?, touch: Boolean) {
+internal fun ChatInfoBody(info: ChatInfo?, title: String, photoFileId: Int, miniThumbnail: ByteArray?, touch: Boolean) {
     val s = LocalStrings.current
     val context = LocalContext.current
     val name = info?.summary?.title ?: title
@@ -176,7 +160,8 @@ private fun ChatInfoBody(info: ChatInfo?, title: String, photoFileId: Int, miniT
         Row(
             Modifier
                 .clip(RoundedCornerShape(12.dp))
-                .then(if (touch) Modifier.clickable(onClickLabel = s.chatsInfoCopyUsername) { copy(context, "@$username", L.chatsInfoUsernameCopied) } else Modifier)
+                // A thumb's 48 dp, though the words are shorter than that.
+                .then(if (touch) Modifier.heightIn(min = 48.dp).clickable(role = Role.Button, onClickLabel = s.chatsInfoCopyUsername) { copy(context, "@$username", L.chatsInfoUsernameCopied) } else Modifier)
                 .padding(horizontal = 10.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -192,7 +177,12 @@ private fun ChatInfoBody(info: ChatInfo?, title: String, photoFileId: Int, miniT
     val link = info?.link
     if (link != null) {
         if (touch) {
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            // Wraps under the first at a large font, rather than running off the sheet.
+            @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+            androidx.compose.foundation.layout.FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 TmSecondaryButton(onClick = { share(context, link) }) {
                     Icon(TmIcons.Share, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
@@ -215,12 +205,12 @@ private fun facts(info: ChatInfo): String? {
 
 private fun copy(context: Context, text: String, said: String) {
     val clipboard = context.getSystemService(ClipboardManager::class.java)
-    runCatching { clipboard?.setPrimaryClip(ClipData.newPlainText("Telegram", text)) }
-    showMessage(context, said)
+    val _ = runCatching { clipboard?.setPrimaryClip(ClipData.newPlainText("Telegram", text)) }
+    showMessage(context, said, ToastKind.Success, byPress = true)
 }
 
 private fun share(context: Context, link: String) {
     val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, link)
     runCatching { context.startActivity(Intent.createChooser(send, L.commonShare).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
-        .onFailure { showMessage(context, L.gridNoAppOpens) }
+        .onFailure { showMessage(context, L.gridNoAppOpens, ToastKind.Error, byPress = true) }
 }

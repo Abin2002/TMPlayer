@@ -26,10 +26,13 @@ python3 -m http.server "$port" --bind 127.0.0.1 --directory "$root" >/dev/null 2
 server=$!
 trap 'kill "$server" 2>/dev/null; rm -rf "$tmp"' EXIT
 sleep 1
-chromium-browser --headless=new --disable-gpu --no-sandbox --hide-scrollbars \
-    --force-device-scale-factor=1 --force-prefers-reduced-motion --window-size=1200,630 \
-    --virtual-time-budget=6000 --screenshot="$tmp/og.png" \
-    "http://127.0.0.1:$port/scripts/og-card.html" 2>/dev/null
-magick "$tmp/og.png" -strip -depth 8 -define png:color-type=2 "$root/site/public/og.png"
-
+card() {
+    chromium-browser --headless=new --disable-gpu --no-sandbox --hide-scrollbars \
+        --user-data-dir="$tmp/profile" \
+        --force-device-scale-factor=1 --force-prefers-reduced-motion --window-size=1200,630 \
+        --virtual-time-budget=6000 --screenshot="$tmp/og.png" \
+        "http://127.0.0.1:$port/scripts/$1" 2>/dev/null
+    magick "$tmp/og.png" -strip -depth 8 -define png:color-type=2 "$2"
+}
+card og-card.html "$root/site/public/og.png"
 echo "wrote site/public/icon-512.png and site/public/og.png"

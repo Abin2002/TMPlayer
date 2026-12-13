@@ -22,6 +22,9 @@ interface UpdatePrefs {
     /** The version the popup was last shown for, so it shows once per version. */
     suspend fun popupShownFor(): String
     suspend fun setPopupShownFor(version: String)
+
+    /** "Get test versions": GitHub pre-releases are offered too. Off unless the viewer opts in. */
+    suspend fun testVersions(): Boolean = false
 }
 
 /**
@@ -49,16 +52,23 @@ class UpdateScheduler(
 
     /** The launch check and the repeat timer. Runs until its scope is cancelled. */
     suspend fun run() {
+        // What the last session learned, so the version line can say "Up to date" before the
+        // first check of this launch.
+        runCatching { prefs.lastCheck() }.getOrDefault(0L).takeIf { it > 0L }?.let(Updates::noteAnswered)
         delay(FIRST_CHECK_DELAY_MS)
         while (true) {
-            runCatching { checkIfDue() }
+            val _ = runCatching { checkIfDue() }
             delay(REPEAT_MS)
         }
     }
 
-    /** The scheduled check: only with the setting on, and only once the throttle has run out. */
-    suspend fun checkIfDue(): Boolean {
-        if (!prefs.notify()) return false
+    /**
+     * The scheduled check: only with the setting on, and only once the throttle has run out.
+     * [requireNotify] false is the automatic install (HX5), which asks under the same throttle
+     * with "Tell me when a new version is out" off as well, since it was turned on by itself.
+     */
+    suspend fun checkIfDue(requireNotify: Boolean = true): Boolean {
+        if (requireNotify && !prefs.notify()) return false
         val last = prefs.lastCheck()
         val at = now()
         // Never checked is due, and so is a clock set back past the last check, or it would never

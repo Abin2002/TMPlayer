@@ -20,6 +20,7 @@ import FaqTeaser from '../../components/home/FaqTeaser.astro';
 import JsonLd from '../../components/JsonLd.astro';
 import StarBand from '../../components/StarBand.astro';
 import GiveBand from '../../components/GiveBand.astro';
+import SupportSlim from '../../components/support/SupportSlim.astro';
 import { langPaths } from '../../i18n/paths';
 import { format, text } from '../../i18n/t';
 import { DOWNLOADS, LANGUAGES, LATEST, PLATFORMS, compact } from '../../lib/stats';
@@ -54,7 +55,7 @@ const ld0 = {
   "applicationCategory": "MultimediaApplication",
   "applicationSubCategory": "Video player",
   "softwareVersion": LATEST_VERSION,
-  "operatingSystem": "Android 8.0 and above (phones, Android TV, Google TV and Fire TV), Windows 10 and 11 (64-bit), Linux (x86_64), macOS 26 and newer on Apple Silicon (a preview)",
+  "operatingSystem": "Android 6.0 and above (phones, Android TV, Google TV and Fire TV), Windows 10 and 11 (64-bit), Linux (x86_64), macOS 26 and newer on Apple Silicon, a web browser (web.tmplayer.org, a beta)",
   "downloadUrl": "https://tmplayer.org/download/",
   "installUrl": "https://tmplayer.org/install/",
   "softwareHelp": "https://tmplayer.org/faq/",
@@ -69,7 +70,7 @@ const ld0 = {
     "Optional download-the-whole-video-first mode for slow connections",
     "Plays MKV, MP4, AVI and TS with subtitles and multiple audio tracks",
     "Plays the next episode automatically, with a countdown you can stop",
-    "Finds subtitles online through OpenSubtitles, and shifts subtitles or audio to match",
+    "Finds subtitles online through OpenSubtitles and, for Malayalam, MSone, and shifts subtitles or audio to match",
     "Groups series by season on their own page, with posters and overviews you can switch off",
     "Forgiving search that tolerates typos and missing accents",
     "Runs on TV sticks with 1 GB of RAM, and on Android phones",
@@ -92,8 +93,12 @@ const ld0 = {
   },
   "sameAs": [
     "https://github.com/dracu-lah/TMPlayer",
-    "https://t.me/tmplayerapp",
-    "https://t.me/tmplayer_chat"
+    "https://t.me/tmplayer_chat/1376",
+    "https://t.me/tmplayer_chat",
+    "https://www.youtube.com/@tmplayerapp",
+    "https://www.instagram.com/tmplayerapp/",
+    "https://www.threads.com/@tmplayerapp",
+    "https://x.com/tmplayerapp"
   ]
 };
 
@@ -155,8 +160,12 @@ const ld2 = {
   },
   "sameAs": [
     "https://github.com/dracu-lah/TMPlayer",
-    "https://t.me/tmplayerapp",
-    "https://t.me/tmplayer_chat"
+    "https://t.me/tmplayer_chat/1376",
+    "https://t.me/tmplayer_chat",
+    "https://www.youtube.com/@tmplayerapp",
+    "https://www.instagram.com/tmplayerapp/",
+    "https://www.threads.com/@tmplayerapp",
+    "https://x.com/tmplayerapp"
   ]
 };
 ---
@@ -222,6 +231,10 @@ const ld2 = {
     </div>
   </section>
 
+  <!-- The slim support card (the app's Home card), under the hero and never over it: shown only
+       while the support ladder allows an ask, decided before the first paint (SupportSlim). -->
+  <div class="wrap"><SupportSlim /></div>
+
   <!--
     Below the hero the page answers, in order, what someone about to sideload an app checks: does
     it run on my device, what does it do once I press play, what does it do with my account, how
@@ -231,9 +244,9 @@ const ld2 = {
   <Bento />
   <!-- The star, between what the app does and what it does with your account: a stranger's
        sideloaded APK asks for trust, and the star count is the evidence others already gave it. -->
-  <StarBand id="support" between fork={false} title={t('home.if_it_earned_its_place')} lede={t('home.a_star_takes_one_click')}>
+  <StarBand id="support" between title={t('home.if_it_earned_its_place')} lede={t('home.a_star_takes_one_click')}>
     <p class="support-links" slot="links">
-      <a href="https://t.me/tmplayerapp" rel="noopener"><Icon name="telegram-btn" /> {t('home.telegram_channel')}</a>
+      <a href="https://t.me/tmplayer_chat/1376" rel="noopener"><Icon name="telegram-btn" /> {t('home.telegram_channel')}</a>
       <a href="https://github.com/dracu-lah/TMPlayer/issues" rel="noopener"><Icon name="bug-btn" /> {t('home.report_a_problem')}</a>
     </p>
   </StarBand>

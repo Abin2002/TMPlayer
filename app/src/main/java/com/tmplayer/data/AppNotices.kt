@@ -35,6 +35,7 @@ object AppNotices {
     private const val ID_LOW_STORAGE = 0x200004
     private const val ID_PIECES = 0x200005
     private const val ID_UPDATE = 0x200006
+    private const val ID_UPDATED = 0x200007
 
     /** Whether a notification of [notice] may go out at all on this device. */
     suspend fun allowed(context: Context, notice: Notice): Boolean =
@@ -42,6 +43,8 @@ object AppNotices {
 
     /** Every channel, created (or renamed into the current language) at once. */
     fun ensureChannels(context: Context) {
+        // Android 7 and older have no channels: each notification carries its own priority there.
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.O) return
         fun channel(id: String, name: String, description: String, importance: Int) =
             NotificationChannel(id, name, importance).apply { this.description = description }
         val channels = listOf(
@@ -71,13 +74,13 @@ object AppNotices {
         val words = DownloadResults.words(result, private, reason)
         val id = DownloadResults.notificationId(result.group)
         ensureChannels(context)
-        val builder = Notification.Builder(context, CHANNEL_RESULTS)
+        val builder = notificationBuilder(context, CHANNEL_RESULTS, OldAndroid.IMPORTANCE_DEFAULT)
             .setSmallIcon(R.drawable.ic_stat_download)
             .setContentTitle(words.title)
             .setContentIntent(AndroidTransferNotifier.openDownloads(context))
             .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setPublicVersion(
-                Notification.Builder(context, CHANNEL_RESULTS)
+                notificationBuilder(context, CHANNEL_RESULTS, OldAndroid.IMPORTANCE_DEFAULT)
                     .setSmallIcon(R.drawable.ic_stat_download)
                     .setContentTitle(if (result.failed.isEmpty()) L.notifyDownloadDonePrivate else L.notifyDownloadFailedPrivate)
                     .build(),
@@ -90,7 +93,7 @@ object AppNotices {
         if (words.retry.isNotEmpty()) {
             builder.addAction(action(context, R.drawable.ic_notify_resume, L.commonTryAgain, retryIntent(context, words.retry, id)))
         }
-        runCatching { manager(context).notify(id, builder.build()) }
+        val _ = runCatching { com.tmplayer.data.ProfileNotifications.post(context, id, builder.build(), com.tmplayer.data.ProfileNotifications.Kind.Result) }
     }
 
     /** Asks the download service for [requests] again, as Try again on their rows does. */
@@ -112,12 +115,12 @@ object AppNotices {
 
     fun postEpisode(context: Context, alert: EpisodeAlerts.Alert) {
         ensureChannels(context)
-        val builder = Notification.Builder(context, CHANNEL_EPISODES)
+        val builder = notificationBuilder(context, CHANNEL_EPISODES, OldAndroid.IMPORTANCE_DEFAULT)
             .setSmallIcon(R.drawable.ic_stat_new_videos)
             .setContentTitle(alert.title)
             .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setPublicVersion(
-                Notification.Builder(context, CHANNEL_EPISODES)
+                notificationBuilder(context, CHANNEL_EPISODES, OldAndroid.IMPORTANCE_DEFAULT)
                     .setSmallIcon(R.drawable.ic_stat_new_videos)
                     .setContentTitle(L.notifyEpisodesPrivate)
                     .build(),
@@ -128,18 +131,18 @@ object AppNotices {
         alert.play?.let { item ->
             builder.addAction(action(context, R.drawable.ic_notify_resume, L.commonPlay, playIntent(context, item, alert.chatTitle, ID_EPISODES)))
         }
-        runCatching { manager(context).notify(ID_EPISODES, builder.build()) }
+        val _ = runCatching { com.tmplayer.data.ProfileNotifications.post(context, ID_EPISODES, builder.build(), com.tmplayer.data.ProfileNotifications.Kind.Result) }
     }
 
     fun postPieces(context: Context, alert: PieceAlerts.Alert, index: Int) {
         ensureChannels(context)
         val id = ID_PIECES + index * 0x10
-        val builder = Notification.Builder(context, CHANNEL_PIECES)
+        val builder = notificationBuilder(context, CHANNEL_PIECES, OldAndroid.IMPORTANCE_DEFAULT)
             .setSmallIcon(R.drawable.ic_stat_new_videos)
             .setContentTitle(alert.title)
             .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setPublicVersion(
-                Notification.Builder(context, CHANNEL_PIECES)
+                notificationBuilder(context, CHANNEL_PIECES, OldAndroid.IMPORTANCE_DEFAULT)
                     .setSmallIcon(R.drawable.ic_stat_new_videos)
                     .setContentTitle(L.notifyPiecesPrivate)
                     .build(),
@@ -150,7 +153,7 @@ object AppNotices {
         alert.play?.let { item ->
             builder.addAction(action(context, R.drawable.ic_notify_resume, L.commonPlay, playIntent(context, item, alert.chatTitle, id)))
         }
-        runCatching { manager(context).notify(id, builder.build()) }
+        val _ = runCatching { com.tmplayer.data.ProfileNotifications.post(context, id, builder.build(), com.tmplayer.data.ProfileNotifications.Kind.Result) }
     }
 
     // ---- low storage, update ready -------------------------------------------------------------
@@ -159,7 +162,7 @@ object AppNotices {
     fun postLowStorage(context: Context, title: String, body: String) {
         ensureChannels(context)
         val freeUp = open(context, ID_LOW_STORAGE) { it.putExtra(MainActivity.EXTRA_OPEN, MainActivity.OPEN_FREE_UP_SPACE) }
-        val notification = Notification.Builder(context, CHANNEL_LOW_STORAGE)
+        val notification = notificationBuilder(context, CHANNEL_LOW_STORAGE, OldAndroid.IMPORTANCE_DEFAULT)
             .setSmallIcon(R.drawable.ic_stat_download)
             .setContentTitle(title)
             .setContentText(body)
@@ -168,21 +171,43 @@ object AppNotices {
             .addAction(action(context, R.drawable.ic_notify_cancel, L.downloadsFreeUpSpace, freeUp))
             .setAutoCancel(true)
             .build()
-        runCatching { manager(context).notify(ID_LOW_STORAGE, notification) }
+        val _ = runCatching { com.tmplayer.data.ProfileNotifications.post(context, ID_LOW_STORAGE, notification, com.tmplayer.data.ProfileNotifications.Kind.Device) }
     }
 
     /** An update, whose press opens the app, where the launch check shows the update window. */
     fun postUpdate(context: Context, release: Release) {
         ensureChannels(context)
         val (title, body) = UpdateAlerts.words(release)
-        val notification = Notification.Builder(context, CHANNEL_UPDATES)
+        val notification = notificationBuilder(context, CHANNEL_UPDATES, OldAndroid.IMPORTANCE_LOW)
             .setSmallIcon(R.drawable.ic_stat_download)
             .setContentTitle(title)
             .setContentText(body)
             .setContentIntent(open(context, ID_UPDATE) {})
             .setAutoCancel(true)
             .build()
-        runCatching { manager(context).notify(ID_UPDATE, notification) }
+        val _ = runCatching { com.tmplayer.data.ProfileNotifications.post(context, ID_UPDATE, notification, com.tmplayer.data.ProfileNotifications.Kind.Device) }
+    }
+
+    /**
+     * "TMPlayer updated to 1.29.0, tap to open it" (HX5): after an update Android installed in a
+     * session, which closed the app and has no Open button of its own. Posted on a TV too, where
+     * the launcher may show it; quiet, on the updates channel.
+     */
+    fun postUpdated(context: Context, version: String) {
+        ensureChannels(context)
+        val notification = notificationBuilder(context, CHANNEL_UPDATES, OldAndroid.IMPORTANCE_LOW)
+            .setSmallIcon(R.drawable.ic_stat_download)
+            .setContentTitle(L.notifyUpdatedTitle(version = version))
+            .setContentText(L.notifyUpdatedBody)
+            .setContentIntent(open(context, ID_UPDATED) {})
+            .setAutoCancel(true)
+            .build()
+        val _ = runCatching { com.tmplayer.data.ProfileNotifications.post(context, ID_UPDATED, notification, com.tmplayer.data.ProfileNotifications.Kind.Device) }
+    }
+
+    /** Takes [postUpdated]'s notification down once the app is open again. */
+    fun cancelUpdated(context: Context) {
+        val _ = runCatching { manager(context).cancel(ID_UPDATED) }
     }
 
     // ---- shared --------------------------------------------------------------------------------

@@ -24,6 +24,9 @@ sealed interface PlayerAction {
     /** Subtitles one [com.tmplayer.player.SyncDelays.STEP_MS] later ([direction] 1) or earlier (-1). */
     data class SubtitleDelay(val direction: Int) : PlayerAction
 
+    /** Subtitles one size bigger (1) or smaller (-1), mpv's Shift+G and Shift+F. */
+    data class SubtitleSize(val direction: Int) : PlayerAction
+
     /** The sound one step later or earlier, as [SubtitleDelay]. */
     data class AudioDelay(val direction: Int) : PlayerAction
     data object SpeedUp : PlayerAction
@@ -36,6 +39,9 @@ sealed interface PlayerAction {
      * while no pill is up. See [com.tmplayer.online.SkipSegments].
      */
     data object SkipSegment : PlayerAction
+
+    /** "Mark this as the intro": the first press is where it starts, the second where it ends. */
+    data object MarkIntro : PlayerAction
     data object PreviousEpisode : PlayerAction
     data object AlwaysOnTop : PlayerAction
     data object MiniPlayer : PlayerAction
@@ -48,6 +54,12 @@ sealed interface PlayerAction {
 
     /** The next picture shape: fit, crop to fill, stretch, and round again. */
     data object CycleShape : PlayerAction
+
+    /** The free zoom one step in (1) or out (-1) around the picture's centre. See [com.tmplayer.player.PictureZoom]. */
+    data class ZoomStep(val direction: Int) : PlayerAction
+
+    /** The picture back at 100 per cent of its shape. */
+    data object ZoomReset : PlayerAction
 
     /** The next chapter, or back to the start of this one (or the one before). See [Chapters]. */
     data class ChapterStep(val forward: Boolean) : PlayerAction
@@ -63,6 +75,9 @@ sealed interface PlayerAction {
     data object Back : PlayerAction
     data object Quit : PlayerAction
     data object ShortcutSheet : PlayerAction
+
+    /** A key the viewer has switched off ("Esc leaves the video" off): taken, and nothing happens. */
+    data object Stay : PlayerAction
 }
 
 /** One key press with its modifiers, free of Compose's event type so the table can be tested. */
@@ -79,6 +94,17 @@ data class KeyContext(
     val fullscreen: Boolean = false,
     val speedIsNormal: Boolean = true,
     val mac: Boolean = false,
+    /**
+     * The big-screen mode (plan 8.7): Esc and Backspace are a remote's Back, so they leave the
+     * video, never only full screen (the whole app is) and never the speed.
+     */
+    val tv: Boolean = false,
+    /**
+     * Settings' "Esc leaves the video" (WP-47, on by default): off, Esc outside full screen does
+     * nothing here, so a stray press cannot close a video. Esc still leaves full screen, and the
+     * big-screen mode's Esc is a remote's Back whatever this says.
+     */
+    val escLeaves: Boolean = true,
 )
 
 /**
@@ -91,6 +117,10 @@ data class KeyContext(
  * Ctrl+Left/Right step through chapters (not a minute) and B adds a bookmark (not VLC's next
  * audio track, which A and # still are). macOS swaps Ctrl for Cmd on the window
  * shortcuts and the chapter keys.
+ *
+ * The zoom keys are mpv's own: Alt+= and Alt+- (Option on a Mac), with Alt+0 and mpv's
+ * Alt+Backspace to put the picture back. Ctrl+= and Ctrl+- were already the sound delay, and Alt
+ * with an arrow seeks, so mpv's Alt+arrow pan is the mouse's drag here instead.
  */
 object PlayerKeys {
 
@@ -113,6 +143,15 @@ object PlayerKeys {
         if (command && !shift && !alt && key == Key.G) return PlayerAction.GoToTime
         if (context.mac && ctrl && meta && key == Key.F) return PlayerAction.ToggleFullscreen
         if (alt && (key == Key.Enter || key == Key.NumPadEnter)) return PlayerAction.ToggleFullscreen
+        if (alt && !ctrl && !meta) {
+            when (key) {
+                // Alt+Shift+= is the same physical key as Alt++, so either zooms in.
+                Key.Equals, Key.Plus, Key.NumPadAdd -> return PlayerAction.ZoomStep(1)
+                Key.Minus, Key.NumPadSubtract -> if (!shift) return PlayerAction.ZoomStep(-1)
+                Key.Zero, Key.NumPad0, Key.Backspace -> if (!shift) return PlayerAction.ZoomReset
+                else -> Unit
+            }
+        }
 
         when (key) {
             Key.DirectionLeft, Key.DirectionRight -> {
@@ -141,11 +180,15 @@ object PlayerKeys {
             Key.PageDown -> return PlayerAction.NextEpisode
             Key.PageUp -> return PlayerAction.PreviousEpisode
             Key.F11 -> return PlayerAction.ToggleFullscreen
-            Key.Escape -> return if (context.fullscreen) PlayerAction.ExitFullscreen else PlayerAction.Back
+            Key.Escape -> return when {
+                context.fullscreen && !context.tv -> PlayerAction.ExitFullscreen
+                !context.escLeaves && !context.tv -> PlayerAction.Stay
+                else -> PlayerAction.Back
+            }
             // mpv's revert-seek. Shift alone: Backspace with nothing held keeps its two meanings.
             Key.Backspace -> return when {
                 shift && !ctrl && !alt && !meta -> PlayerAction.UndoSeek
-                context.speedIsNormal -> PlayerAction.Back
+                context.speedIsNormal || context.tv -> PlayerAction.Back
                 else -> PlayerAction.SpeedReset
             }
             Key.MoveHome -> return PlayerAction.JumpToTenth(0)
@@ -183,7 +226,8 @@ object PlayerKeys {
             Key.Comma -> if (shift) PlayerAction.SpeedDown else PlayerAction.FrameStep(forward = false)
             Key.Period -> if (shift) PlayerAction.SpeedUp else PlayerAction.FrameStep(forward = true)
             Key.M -> PlayerAction.ToggleMute
-            Key.F -> PlayerAction.ToggleFullscreen
+            // Shift+F and Shift+G: smaller and bigger subtitles, as in mpv; F alone is fullscreen.
+            Key.F -> if (shift) PlayerAction.SubtitleSize(-1) else PlayerAction.ToggleFullscreen
             // mpv's screenshot keys: s with the subtitles, S the bare picture. The subtitle cycle
             // that S had before moved to V, mpv's own and already its alias.
             Key.S -> PlayerAction.Screenshot(withSubtitles = !shift)
@@ -205,10 +249,24 @@ object PlayerKeys {
             Key.I -> PlayerAction.Stats
             // "Go past": S, the obvious letter, has been mpv's screenshot key since before there
             // was anything to skip, and G was free in both tables.
-            Key.G -> if (shift) null else PlayerAction.SkipSegment
+            Key.G -> if (shift) PlayerAction.SubtitleSize(1) else PlayerAction.SkipSegment
+            // O for the opening: free in both tables, and the menu line says so.
+            Key.O -> if (shift) null else PlayerAction.MarkIntro
             Key.Slash -> if (shift) PlayerAction.ShortcutSheet else null
             else -> null
         }
+    }
+
+    /**
+     * Whether a key belongs to the control Tab has walked focus to (WP-47): Space and Enter press
+     * it, the arrows move on from it (or, on the time bar, step it). Plain presses only; Esc, the
+     * letters and every modified key stay the player's wherever focus is.
+     */
+    fun focusedControlOwns(key: Key, plain: Boolean): Boolean = plain && when (key) {
+        Key.Spacebar, Key.Enter, Key.NumPadEnter,
+        Key.DirectionLeft, Key.DirectionRight, Key.DirectionUp, Key.DirectionDown,
+        -> true
+        else -> false
     }
 
     private fun digit(key: Key): Int? = when (key) {
@@ -251,6 +309,7 @@ object PlayerKeys {
                 L.keysRowEpisodes to L.keysEpisodesKeys,
                 // The pill's own words name the row; it skips a recap or the credits the same way.
                 L.playerSkipIntro to "G",
+                L.keysRowMarkIntro to "O",
                 L.keysRowJump to L.keysDigits,
                 L.playerGoToTime to L.playerKeyCommandG(cmd),
                 L.keysRowUndoSeek to L.keysShiftBackspace,
@@ -262,11 +321,13 @@ object PlayerKeys {
                 L.keysRowSubtitles to L.keysSubtitlesKeys,
                 L.keysRowAudio to L.keysAudioKeys,
                 L.keysRowSubtitleDelay to "Z, X",
+                L.keysRowSubtitleSize to L.keysSubtitleSizeKeys,
                 L.keysRowAudioDelay to L.keysAudioDelayKeys,
             ),
             L.keysGroupWindow to listOf(
                 L.keysRowFullscreen to L.keysFullscreenKeys,
                 L.playerPictureShape to "W",
+                L.keysRowZoom to L.keysZoomKeys(if (mac) L.keysOption else L.keysAlt),
                 L.keysRowAlwaysOnTop to "$cmd+T",
                 L.keysRowMini to "$cmd+P",
                 L.keysRowScreenshot to L.keysScreenshotKeys,
@@ -284,5 +345,35 @@ object PlayerKeys {
                 L.keysRowDetails to "I",
             ),
         )
+    }
+}
+
+/** A remote in the player (plan 8.7): the keys it sends that are not the keyboard's. */
+object PlayerRemote {
+    /** The keys that press the control the remote is on. */
+    val OK = setOf(Key.Enter, Key.NumPadEnter, Key.Spacebar, Key.DirectionCenter)
+
+    fun direction(key: Key): androidx.compose.ui.focus.FocusDirection? = when (key) {
+        Key.DirectionUp -> androidx.compose.ui.focus.FocusDirection.Up
+        Key.DirectionDown -> androidx.compose.ui.focus.FocusDirection.Down
+        Key.DirectionLeft -> androidx.compose.ui.focus.FocusDirection.Left
+        Key.DirectionRight -> androidx.compose.ui.focus.FocusDirection.Right
+        else -> null
+    }
+
+    /**
+     * What a key the JDK could not name does ([com.tmplayer.desktop.ui.remoteKeyOf]): Back and
+     * Stop leave the video, the media keys play, pause, skip and seek as their names say.
+     */
+    fun actionFor(key: com.tmplayer.desktop.ui.RemoteKey?): PlayerAction? = when (key) {
+        com.tmplayer.desktop.ui.RemoteKey.Back, com.tmplayer.desktop.ui.RemoteKey.Stop -> PlayerAction.Back
+        com.tmplayer.desktop.ui.RemoteKey.PlayPause -> PlayerAction.TogglePlay
+        com.tmplayer.desktop.ui.RemoteKey.Play -> PlayerAction.Play
+        com.tmplayer.desktop.ui.RemoteKey.Pause -> PlayerAction.Pause
+        com.tmplayer.desktop.ui.RemoteKey.Next -> PlayerAction.NextEpisode
+        com.tmplayer.desktop.ui.RemoteKey.Previous -> PlayerAction.PreviousEpisode
+        com.tmplayer.desktop.ui.RemoteKey.Rewind -> PlayerAction.SeekBy(-PlayerKeys.SEEK_MEDIUM_MS)
+        com.tmplayer.desktop.ui.RemoteKey.FastForward -> PlayerAction.SeekBy(PlayerKeys.SEEK_MEDIUM_MS)
+        com.tmplayer.desktop.ui.RemoteKey.Home, com.tmplayer.desktop.ui.RemoteKey.Menu, null -> null
     }
 }

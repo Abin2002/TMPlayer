@@ -25,10 +25,13 @@
 # CI installs it and checks the file is there. The app's own updater does not use it: it replaces
 # the whole file, which works the same whether or not the information is embedded.
 #
-# Every native the app loads (TDLib inside the tdl-coroutines jar, libmpv and FFmpeg inside the
-# mediamp runtime jar) was linked against glibc 2.38 and GCC 13's libstdc++, which is the floor
-# for both: Ubuntu 24.04, Debian 13, Fedora 39, Mint 22, openSUSE Tumbleweed or Leap 16, RHEL 10,
-# Arch, or newer.
+# The floor is glibc 2.35 and GCC 12's libstdc++ (GLIBCXX_3.4.30): Ubuntu 22.04, Pop!_OS 22.04,
+# Debian 12, Mint 21, Fedora 36, openSUSE Leap 15.5, RHEL 9 or Arch, or newer (issue #30). The
+# published TDLib and libmpv were linked on Ubuntu 24.04 against glibc 2.38, so a release builds the
+# app image with -PtmplayerLinuxNatives=<dir>: desktop/build.gradle.kts then swaps in the TDLib,
+# libmpv, libmediampv and their six Ubuntu libraries that scripts/build-tdlib-linux.sh and
+# scripts/build-mpv-linux-2-35.sh build on Ubuntu 22.04, each checked against
+# natives/linux-2-35/PINS.txt. glibc-floor.sh checks the result (MAX_GLIBC, MAX_GLIBCXX).
 set -euo pipefail
 
 version="${1:?usage: package.sh <version> [tar] [appimage]}"
@@ -109,8 +112,14 @@ if has appimage; then
   # It writes the .zsync into the directory it runs in, not beside the AppImage, so it runs in $out.
   out_abs="$(cd "$out" && pwd)"
   appdir_abs="$(cd "$appdir" && pwd)"
+  # A release follows GitHub's "latest", which never names a pre-release. A test version
+  # (x.y.z-beta.N, or any other suffix) follows "latest-all", the newest release or pre-release:
+  # under "latest" AppImageUpdate would "update" it back to the older release before it, since
+  # zsync compares blocks, not versions.
+  channel="latest"
+  case "$version" in *-*) channel="latest-all" ;; esac
   (cd "$out_abs" && ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$tool" --no-appstream --comp zstd \
-    --updateinformation "gh-releases-zsync|dracu-lah|TMPlayer|latest|TMPlayer-*-x86_64.AppImage.zsync" \
+    --updateinformation "gh-releases-zsync|dracu-lah|TMPlayer|$channel|TMPlayer-*-x86_64.AppImage.zsync" \
     --mksquashfs-opt -Xcompression-level --mksquashfs-opt 22 --mksquashfs-opt -b --mksquashfs-opt 1M \
     "$appdir_abs" "$out_abs/TMPlayer-$version-x86_64.AppImage")
   echo "built $out/TMPlayer-$version-x86_64.AppImage"

@@ -15,6 +15,12 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -41,38 +47,73 @@ internal fun SeriesCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     dense: Boolean = false,
-    onFocused: () -> Unit = {},
+    onFocused: (() -> Unit)? = null,
     badge: (@Composable () -> Unit)? = null,
     /** A 2:3 poster card, in a grid of films and shows; a 16:9 card in a row of videos. */
     poster: Boolean = false,
     /** Episodes posted since the viewer last watched the show: a "New" badge on the picture. */
     fresh: Boolean = false,
+    /** A long press or a held OK: the show's menu ([ShowMenu]), as a video's tile opens its panel (HX20). */
+    onLongClick: (() -> Unit)? = null,
 ) {
     val summary = listOfNotNull(seriesSummary(series), seriesProgressLine(progress)).joinToString("  ·  ")
     VideoTile(
         title = series.title,
         onClick = onClick,
         onFocused = onFocused,
+        onLongClick = onLongClick ?: LocalSeriesHold.current?.let { hold -> { hold(series) } },
         dense = dense,
         poster = poster,
         modifier = modifier,
         meta = { ink ->
-            Text(
+            // A show already begun keeps its line in the accent; otherwise the tile's own colour.
+            val accent = Tone.accent
+            val begun = progress.watched > 0
+            TileCaption(
                 summary,
-                style = if (poster) MaterialTheme.typography.labelSmall else MaterialTheme.typography.labelMedium,
-                color = if (progress.watched > 0) Tone.accent else ink,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+                if (poster) MaterialTheme.typography.labelSmall else MaterialTheme.typography.labelMedium,
+                remember(begun, accent, ink) { if (begun) androidx.compose.ui.graphics.ColorProducer { accent } else ink },
             )
+            // Debug builds with "No poster only" on: the show's parsed title and why there is no poster.
+            com.tmplayer.ui.browse.DebugPosterCaption(series.cover)
         },
     ) {
-        SeriesArt(series, progress, Modifier.fillMaxSize(), compact = dense, badge = badge, poster = poster, fresh = fresh)
+        // VideoTile already rounds the art's corners.
+        SeriesArt(series, progress, Modifier.fillMaxSize(), compact = dense, badge = badge, poster = poster, fresh = fresh, clip = false)
     }
 }
 
 /**
+ * A show card's menu on a phone and a television (HX20): Details, Watch later, Mark as watched and
+ * Go to the chat, on the show made whole from its chat so "the whole show" means every episode.
+ */
+@Composable
+internal fun SeriesMenuOpened(
+    series: Series,
+    watch: SeriesWatch,
+    chatTitle: String,
+    onOpen: () -> Unit,
+    onDismiss: () -> Unit,
+    onOpenChat: (() -> Unit)? = null,
+) {
+    val whole = com.tmplayer.ui.browse.rememberWholeSeries(series)
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val actions = rememberShowActions(
+        whole, watch,
+        remember(context) { com.tmplayer.data.SettingsStore(context) },
+        remember(context) { com.tmplayer.data.WatchedStore(context) },
+        chatTitle = chatTitle,
+        onMessage = { com.tmplayer.ui.components.showMessage(context, it) },
+        onOpenChat = onOpenChat,
+        undoToast = com.tmplayer.ui.components.rememberActionToast().takeIf { isTouch() },
+    )
+    ShowMenu(whole, watch, actions, onDismiss = onDismiss, onOpen = onOpen)
+}
+
+/**
  * A show, opened: a page of its own over everything, on a phone and a television alike. Choosing
- * an episode plays it and closes this, so Back from the player lands on the chat, not on the page.
+ * an episode plays it with the page left open under the player, so Back from the player lands on
+ * the show again, on the episode that was pressed.
  */
 @Composable
 internal fun SeriesOpened(
@@ -85,8 +126,88 @@ internal fun SeriesOpened(
     onDownload: ((SeasonDownloadRequest) -> Unit)? = null,
     /** The chat the show is in, for the page's facts line. */
     chatTitle: String? = null,
+    /** The show's chat, from a page opened outside it (Home, search, Watch later); null leaves Go to out. */
+    onOpenChat: (() -> Unit)? = null,
+    /**
+     * "Find in other chats" on a missing episode: runs after the page has closed, to take the viewer
+     * to the search. A chat's grid goes back to the chat list first, where the search opens.
+     */
+    onSearchOpened: () -> Unit = {},
 ) {
-    SeriesPage(series, watch, onPlay, onDismiss, onLongClick.takeIf { isTouch() }, onDownload, chatTitle)
+    // Every episode its chat holds, not only those the screen behind had read.
+    val whole = com.tmplayer.ui.browse.rememberWholeSeries(series)
+    // Which episodes are in the Downloads folder, for the season's download buttons: read again
+    // whenever the index changes (a download finishing, or one deleted while the page is open),
+    // each file asked of the disk off the drawing thread, as [queueSeason] does.
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val settings = remember(context) { com.tmplayer.data.SettingsStore(context) }
+    val history by remember(settings) { settings.downloadHistory }
+        .collectAsStateWithLifecycle(initialValue = emptyList())
+    val downloadedIds by produceState(initialValue = emptySet<String>(), history) {
+        value = withContext(Dispatchers.IO) {
+            history.filter { com.tmplayer.data.LocalDownloads.presentVideo(it) != null }
+                .mapTo(HashSet()) { "${it.chatId}:${it.messageId}" }
+        }
+    }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    // The saved place goes first, so the player opening a moment later finds nothing to resume
+    // from, as the video page's Start over does.
+    val startOver: (MediaItem) -> Unit = { item ->
+        scope.launch {
+            val _ = runCatching { settings.clearResumePosition(item.chatId, item.messageId, item) }
+            onPlay(item)
+        }
+    }
+    // Watch later, Mark as watched and Go to the chat for the show as a whole (HX20).
+    val showActions = rememberShowActions(
+        whole, watch, settings, remember(context) { com.tmplayer.data.WatchedStore(context) },
+        chatTitle = chatTitle.orEmpty(),
+        onMessage = { com.tmplayer.ui.components.showMessage(context, it) },
+        onOpenChat = onOpenChat,
+        undoToast = com.tmplayer.ui.components.rememberActionToast().takeIf { isTouch() },
+    )
+    val onlyMine by remember(settings) { settings.seriesOnlyMine }.collectAsStateWithLifecycle(initialValue = false)
+    // Smart downloads (WP-84): on a phone or a tablet, where the runner runs ([KeepNextDownloads]);
+    // never on a television. Turned on, it says what it does and asks for a pass at once.
+    val keepShows by remember(settings) { settings.keepNextShows }.collectAsStateWithLifecycle(initialValue = emptySet())
+    val keepChat = whole.episodes.firstOrNull()?.item?.chatId
+    val keepNext = if (keepChat == null || !isTouch() || com.tmplayer.data.FormFactor.isTv(context)) {
+        null
+    } else {
+        val show = com.tmplayer.data.KeepNextShow(keepChat, whole.key)
+        KeepNextSwitch(on = show in keepShows) { on ->
+            scope.launch {
+                val _ = runCatching { settings.setKeepNext(show, on) }
+                if (on) {
+                    com.tmplayer.ui.components.showMessage(context, com.tmplayer.i18n.L.downloadsKeepNextDetail)
+                    KeepNextDownloads.ask()
+                }
+            }
+        }
+    }
+    // Group versions of an episode (issue #43): on, an episode's 1080p and 720p are one row with a
+    // versions chip, and the version the viewer chose is remembered on this device; off, each is a row.
+    val groupVersions by remember(settings) { settings.groupEpisodeVersions }.collectAsStateWithLifecycle(initialValue = true)
+    val picks by remember(settings) { settings.copyPicks }.collectAsStateWithLifecycle(initialValue = emptyMap())
+    val shownSeries = remember(whole, groupVersions) { if (groupVersions) whole else com.tmplayer.data.EpisodeVersions.ungrouped(whole) }
+    val versionChoice = if (groupVersions) {
+        remember(picks) { EpisodeVersionChoice(picks) { copy -> scope.launch { val _ = runCatching { settings.setCopyPick(copy) } } } }
+    } else {
+        null
+    }
+    SeriesPage(
+        shownSeries, watch, onPlay, startOver, onDismiss, onLongClick.takeIf { isTouch() }, onDownload, chatTitle, downloadedIds, showActions,
+        versions = versionChoice,
+        keepNext = keepNext,
+        onlyMine = onlyMine,
+        onOnlyMine = { on -> scope.launch { settings.setSeriesOnlyMine(on) } },
+        // The search page opens on the show and the episode's code, once this page has gone.
+        onFindElsewhere = { words ->
+            SearchRequest.ask(words)
+            onDismiss()
+            onSearchOpened()
+        },
+    )
 }
 
 /**
@@ -100,10 +221,18 @@ private fun SeriesPage(
     series: Series,
     watch: SeriesWatch,
     onPlay: (MediaItem) -> Unit,
+    onStartOver: (MediaItem) -> Unit,
     onDismiss: () -> Unit,
     onLongClick: ((MediaItem) -> Unit)?,
     onDownload: ((SeasonDownloadRequest) -> Unit)?,
     chatTitle: String?,
+    downloadedIds: Set<String>,
+    showActions: ShowActions,
+    keepNext: KeepNextSwitch?,
+    onlyMine: Boolean,
+    onOnlyMine: (Boolean) -> Unit,
+    onFindElsewhere: (String) -> Unit,
+    versions: EpisodeVersionChoice? = null,
 ) {
     val touch = isTouch()
     // On a phone the page grows out of the show's tile, and folds back towards it.
@@ -121,9 +250,17 @@ private fun SeriesPage(
                 // The page stays open under the player, so Back from an episode lands on the
                 // show again, with its progress and Continue line brought up to date.
                 onPlay = onPlay,
+                onStartOver = onStartOver,
                 onLongClick = onLongClick,
                 onDownload = onDownload,
+                downloadedIds = downloadedIds,
                 chatTitle = chatTitle,
+                showActions = showActions,
+                onlyMine = onlyMine,
+                onOnlyMine = onOnlyMine,
+                onFindElsewhere = onFindElsewhere,
+                keepNext = keepNext,
+                versions = versions,
                 contentPadding = if (touch) {
                     PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp)
                 } else {
@@ -154,7 +291,7 @@ object ScreenshotBarsOverride {
 }
 
 @Composable
-private fun HideDialogBars() {
+internal fun HideDialogBars() {
     val view = androidx.compose.ui.platform.LocalView.current
     androidx.compose.runtime.LaunchedEffect(view) {
         val window = (view.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window ?: return@LaunchedEffect
@@ -164,3 +301,9 @@ private fun HideDialogBars() {
         }
     }
 }
+
+/**
+ * A show card's hold (HX20) where the card's own caller hands it none: Home's rows, whose tiles sit
+ * several functions down. The browse screen provides it and draws the show's menu.
+ */
+internal val LocalSeriesHold = androidx.compose.runtime.staticCompositionLocalOf<((Series) -> Unit)?> { null }

@@ -1,5 +1,6 @@
 package com.tmplayer.desktop.ui
 
+import com.tmplayer.ui.settings.seekable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -23,9 +24,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
@@ -73,6 +72,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import com.tmplayer.ui.components.SettingIconChip
 import com.tmplayer.ui.components.SettingsSectionLabel
+import com.tmplayer.ui.components.PressOutlinedButton
+import com.tmplayer.ui.components.PressIconButton
 import com.tmplayer.ui.i18n.LocalStrings
 import com.tmplayer.ui.icons.TmIcons
 import com.tmplayer.ui.theme.Corner
@@ -163,6 +164,8 @@ internal fun Setting(
     iconTint: Color = Tone.accent,
     onClick: (() -> Unit)? = null,
     toggled: Boolean? = null,
+    /** The service the row is about: its badge takes the icon chip's place (HX93). */
+    service: com.tmplayer.ui.components.Service? = null,
     selected: Boolean = false,
     control: @Composable () -> Unit,
 ) {
@@ -183,6 +186,7 @@ internal fun Setting(
         Modifier
             .layoutId(SettingsPart.Row)
             .then(modifier)
+            .seekable(title)
             .fillMaxWidth()
             .padding(ROW_GAP)
             .clip(shape)
@@ -195,7 +199,7 @@ internal fun Setting(
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (icon != null) {
-                SettingIconChip(icon, tint = iconTint)
+                SettingIconChip(icon, tint = iconTint, service = service)
                 Spacer(Modifier.width(16.dp))
             }
             WordsAndControl(
@@ -293,6 +297,7 @@ internal fun Action(
     value: String? = null,
     end: RowEnd = RowEnd.Chevron,
     enabled: Boolean = true,
+    service: com.tmplayer.ui.components.Service? = null,
     onClick: () -> Unit,
 ) {
     Setting(
@@ -302,6 +307,7 @@ internal fun Action(
         modifier = modifier,
         icon = icon,
         iconTint = iconTint,
+        service = service,
         onClick = if (enabled) onClick else null,
     ) { RowTail(value, end) }
 }
@@ -330,9 +336,10 @@ internal fun Toggle(
     checked: Boolean,
     modifier: Modifier = Modifier,
     icon: ImageVector? = null,
+    service: com.tmplayer.ui.components.Service? = null,
     onChange: (Boolean) -> Unit,
 ) {
-    Setting(title, detail, modifier = modifier, icon = icon, onClick = { onChange(!checked) }, toggled = checked) {
+    Setting(title, detail, modifier = modifier, icon = icon, service = service, onClick = { onChange(!checked) }, toggled = checked) {
         Switch(checked = checked, onCheckedChange = null)
     }
 }
@@ -385,7 +392,7 @@ internal fun Stepper(
 private fun RingIconButton(icon: ImageVector, description: String, enabled: Boolean, onClick: () -> Unit) {
     val interactions = remember { MutableInteractionSource() }
     BarTooltip(description, null) {
-        IconButton(
+        PressIconButton(
             onClick = onClick,
             enabled = enabled,
             interactionSource = interactions,
@@ -399,7 +406,7 @@ private fun RingIconButton(icon: ImageVector, description: String, enabled: Bool
 internal fun RowButton(label: String, enabled: Boolean = true, color: Color = Color.Unspecified, onClick: () -> Unit) {
     val interactions = remember { MutableInteractionSource() }
     val shape = ButtonDefaults.outlinedShape
-    OutlinedButton(
+    PressOutlinedButton(
         onClick = onClick,
         enabled = enabled,
         interactionSource = interactions,
@@ -425,8 +432,8 @@ private const val CLICK_FOCUS_NANOS = 300_000_000L
 /**
  * The settings page's column: the children stacked as a [Column] would, with each run of
  * consecutive [Setting] rows drawn as one grouped card on [Tone.surface] (rounded to
- * [Corner.Large], dividers between the rows inset by [dividerStart] to where their words start,
- * and in daylight a hairline round the outside). A [Group] label gets room above it and sits 8 dp
+ * [Corner.Large], dividers between the rows inset by [dividerStart] (none by default: a line that started at
+ * the words and ran to the edge read as a broken border, user 2026-12-03, HX117), and in daylight a hairline round the outside). A [Group] label gets room above it and sits 8 dp
  * over its card; anything else (a note, the storage card, a progress line) sits 8 dp from its
  * neighbours and ends the card it follows.
  *
@@ -436,7 +443,7 @@ private const val CLICK_FOCUS_NANOS = 300_000_000L
 @Composable
 internal fun SettingsColumn(
     modifier: Modifier = Modifier,
-    dividerStart: Dp = SETTING_INSET,
+    dividerStart: Dp = 0.dp,
     content: @Composable () -> Unit,
 ) {
     val cards = remember { mutableStateOf(emptyList<SettingsCard>()) }

@@ -1,5 +1,6 @@
 package com.tmplayer.ui.browse
 
+import com.tmplayer.ui.theme.progressFootScrim
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -11,6 +12,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -25,7 +27,9 @@ import androidx.compose.ui.unit.dp
 import com.tmplayer.data.LessonSteps
 import com.tmplayer.data.MediaItem
 import com.tmplayer.data.ResumeRecord
+import com.tmplayer.data.EpisodeLabel
 import com.tmplayer.data.SeriesShelf
+import com.tmplayer.data.VideoCorrections
 import com.tmplayer.i18n.Messages
 import com.tmplayer.ui.components.GeneratedCover
 import com.tmplayer.ui.components.MediaArt
@@ -39,66 +43,104 @@ import com.tmplayer.ui.theme.Scrims
 import com.tmplayer.ui.theme.Tone
 
 /**
- * A Continue watching card's art: the picture (or the generated cover), the tile's foot fade,
- * which episode or part in small type and the name under it, written on the art at the bottom
- * start; how long is left in a chip at the top end; and a pill of progress across the foot.
+ * A Continue watching card's art: the picture (or the generated cover), the tile's foot fade, how
+ * long is left in a chip at the top end, and a pill of progress across the foot. The name is not
+ * on the art: the card writes it under the picture ([continueCardTitle]), above its facts line, so
+ * it is never there twice.
  */
 @Composable
 fun ContinueCardArt(record: ResumeRecord, item: MediaItem, modifier: Modifier = Modifier) {
     val s = LocalStrings.current
+    val offline = LocalOfflineHome.current
+    val key = com.tmplayer.data.SettingsStore.progressKey(record.chatId, record.messageId)
+    val downloaded = offline.offline && key in offline.downloadedKeys
     val cover = rememberCover(item)
-    val words = remember(item) { ContinueWords.of(item, s) }
     Box(modifier) {
         OnlineArt(item, Modifier.fillMaxSize()) {
-            MediaArt(item.miniThumbnail, item.thumbnailFileId, Modifier.fillMaxSize()) {
+            MediaArt(item.miniThumbnail, item.thumbnailFileId, Modifier.fillMaxSize(), thumbnailKey = item.thumbnailKey) {
                 GeneratedCover(cover, Modifier.fillMaxSize(), showTitle = false)
             }
         }
-        Box(Modifier.fillMaxSize().background(Scrims.tileFoot))
+        Box(Modifier.fillMaxSize().progressFootScrim())
+        // Offline: the cards that play without a line say so (PL-13). The ones that cannot are
+        // dimmed by the tile's own frame, which also sends their press to the page (R4).
+        if (downloaded) TileBadge(s.gridBadgeDownloaded, Modifier.align(Alignment.TopStart).padding(TileBadgeInset))
         if (record.remainingMs > 0) {
             TileBadge(
                 s.browseTimeLeft(s.formatter.duration(record.remainingMs / 1000)),
                 Modifier.align(Alignment.TopEnd).padding(TileBadgeInset),
             )
         }
-        Column(
+        PillProgress(
+            record.fraction,
             Modifier
                 .align(Alignment.BottomStart)
                 .fillMaxWidth()
                 .padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
-        ) {
-            words.label?.let {
-                Text(
-                    it,
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = Tone.onArtMuted,
-                    maxLines = 1,
-                )
-            }
-            Text(
-                words.title,
-                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                color = Tone.onArt,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            PillProgress(record.fraction, Modifier.padding(top = 8.dp))
-        }
+        )
     }
 }
 
-/** What a continue card writes on its art: "S1 E3", "Part 4" or nothing, then the name. */
-internal class ContinueWords(val label: String?, val title: String) {
+/**
+ * The name a Continue watching card writes under its picture: "S1 E3  ·  Harbour Notes" for an
+ * episode, "Part 4  ·  Small shelf" for a lesson, the film's or the video's name otherwise.
+ */
+fun continueCardTitle(item: MediaItem, s: Messages): String {
+    val words = ContinueWords.of(item, s)
+    return listOfNotNull(words.label, words.title.ifBlank { null }).joinToString("  ·  ")
+}
+
+/** What a Continue watching card writes: [title] under the picture and, for an episode, [line] ("S2 E4") above its facts. */
+class ContinueLines(val title: String, val line: String?)
+
+/**
+ * The words of a Home Continue watching card (HX109): an episode is a card for its show, the show's
+ * name as the title and "S2 E4" as the line (the card stands for the show, whichever episode it is
+ * on); a film, a lesson or any other video keeps [continueCardTitle] and has no line.
+ */
+fun continueLines(item: MediaItem, s: Messages): ContinueLines {
+    val words = ContinueWords.of(item, s)
+    return if (words.isEpisode) ContinueLines(words.title, words.label) else ContinueLines(continueCardTitle(item, s), null)
+}
+
+/** [ContinueLines.line] and the card's facts as one line: "S2 E4  ·  Shows  ·  1080p". */
+fun continueFactsLine(lines: ContinueLines, facts: String): String =
+    listOfNotNull(lines.line, facts.ifBlank { null }).joinToString("  ·  ")
+
+/**
+ * The clean name a list row or a hold menu gives a video, the same the rest of the app shows for
+ * it ([continueCardTitle]): "Michael" rather than "Michael.2026.480p.AMZN.WEB-DL.DUAL.AAC2.0.H.264-x.mkv",
+ * "S1 E3  ·  Harbour Notes" for an episode. A rename shows at once. Only the words on screen:
+ * the file on the disk and every stored name stay as they are.
+ */
+@Composable
+fun rememberVideoName(item: MediaItem): String {
+    val s = LocalStrings.current
+    val renamed = VideoCorrections.state.collectAsState().value[item.id]?.title
+    return remember(item, renamed, s) { continueCardTitle(item, s).ifBlank { item.title } }
+}
+
+/**
+ * The file's own name, for a quieter line under [rememberVideoName] where telling two copies apart
+ * helps (a Downloads row), or null when it would only say the name again.
+ */
+fun fileNameLine(item: MediaItem, name: String): String? {
+    val file = item.fileName.ifBlank { item.title }.trim()
+    return file.takeIf { it.isNotEmpty() && !it.equals(name.trim(), ignoreCase = true) }
+}
+
+/** What a continue card says of its video: "S1 E3", "Part 4" or nothing, then the name. */
+internal class ContinueWords(val label: String?, val title: String, val isEpisode: Boolean = false) {
     companion object {
         fun of(item: MediaItem, s: Messages): ContinueWords {
             val parsed = SeriesShelf.episodeOf(item)
             val episode = parsed.episode?.let { number ->
-                parsed.season?.let { s.seriesEpisodeShort(it, number) } ?: s.seriesEpisode(number)
+                parsed.season?.let { EpisodeLabel.of(s, it, number, parsed.lastEpisode) } ?: s.seriesEpisode(number)
             }
             if (episode != null) {
                 val name = parsed.title.ifBlank { SeriesShelf.tileTitle(item) }
                 // A file named by its episode alone ("Episode 1") is not given the label twice.
-                return if (name.isBlank() || episode.startsWith(name, ignoreCase = true)) ContinueWords(null, episode) else ContinueWords(episode, name)
+                return if (name.isBlank() || episode.startsWith(name, ignoreCase = true)) ContinueWords(null, episode, isEpisode = true) else ContinueWords(episode, name, isEpisode = true)
             }
             val lesson = LessonSteps.lessonOf(item)
             if (lesson != null) return ContinueWords(lesson.code, readable(lesson.course).ifBlank { SeriesShelf.tileTitle(item) })

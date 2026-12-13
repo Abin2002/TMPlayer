@@ -39,6 +39,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.launch
 import org.openani.mediamp.source.MediaData
@@ -63,6 +64,16 @@ interface PlayerMedia {
 
     /** The episodes either side of this one. */
     suspend fun episodes(): Episodes
+
+    /** True while this video is part of a Play all or Shuffle run (WP-32): the press is the request to play on, whatever Autoplay says. */
+    val playsAll: Boolean get() = false
+
+    /**
+     * The TDLib file the stream reads now (a stale id found again, Telegram's lighter copy, a
+     * joined video's first piece), for dropping its stalled download ([com.tmplayer.data.Td.dropStalledDownload]);
+     * 0 for a file that is not Telegram's.
+     */
+    val playingFileId: Int get() = 0
 
     /**
      * Where this video's intro, recap and credits are, for the skip button: asked of the online
@@ -140,13 +151,30 @@ private val NO_RESTRICTION: StateFlow<Boolean> = MutableStateFlow(true)
 /** Which Telegram files a player currently has open, so a late cancel never stops a new playback. */
 internal object ActiveStreams {
     private val open = ConcurrentHashMap<Int, Int>()
-    fun opened(fileId: Int) { open.merge(fileId, 1, Int::plus) }
-    fun closed(fileId: Int) { open.computeIfPresent(fileId) { _, n -> (n - 1).takeIf { it > 0 } } }
+
+    /** The open files that are read from the network, which other downloads step aside for. */
+    private val streamed = ConcurrentHashMap<Int, Int>()
+
+    fun opened(fileId: Int, streaming: Boolean = false) {
+        open.merge(fileId, 1, Int::plus)
+        if (streaming) {
+            streamed.merge(fileId, 1, Int::plus)
+            com.tmplayer.data.StreamingPlays.begin(fileId)
+        }
+    }
+
+    fun closed(fileId: Int) {
+        open.computeIfPresent(fileId) { _, n -> (n - 1).takeIf { it > 0 } }
+        if (streamed.containsKey(fileId)) {
+            streamed.computeIfPresent(fileId) { _, n -> (n - 1).takeIf { it > 0 } }
+            com.tmplayer.data.StreamingPlays.end(fileId)
+        }
+    }
     fun isOpen(fileId: Int): Boolean = open.containsKey(fileId)
     fun openIds(): Set<Int> = open.keys.toSet()
 }
 
-private val background = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+private val background = CoroutineScope(SupervisorJob() + Dispatchers.IO + com.tmplayer.platform.JobFailures.handler("PlayerMedia"))
 
 /**
  * A video in a Telegram chat, streamed through TDLib, or fetched whole first when [downloadFirst]
@@ -162,9 +190,20 @@ class TelegramPlayerMedia(
     private val indexed: suspend (chatId: Long, messageId: Long) -> File? = { chatId, messageId ->
         DownloadIndex.fileFor(DesktopServices.settings, chatId, messageId)
     },
+    /**
+     * The Play all or Shuffle press this video started or carries on (WP-32): taken from the grid's press once,
+     * then handed to the next video's player by [episode], so the run follows its own order whatever the
+     * "Play the chat in order" setting says.
+     */
+    private val run: com.tmplayer.data.PlayAll.Request? = com.tmplayer.data.PlayAll.take(item.chatId, item.messageId),
 ) : PlayerMedia {
 
     override val fromTelegram: Boolean get() = true
+
+    override val playsAll: Boolean get() = run != null && run.mode != com.tmplayer.data.PlayAll.Mode.Off
+
+    /** The pages a chat's Shuffle has read, kept for the whole run (data only, see [com.tmplayer.data.PlayAll.ShufflePool]). */
+    private var shufflePool: com.tmplayer.data.PlayAll.ShufflePool? = run?.pool
 
     private val _savable = MutableStateFlow(item.canBeSaved)
     override val savable: StateFlow<Boolean> = _savable.asStateFlow()
@@ -187,6 +226,8 @@ class TelegramPlayerMedia(
 
     override val isDownload: Boolean get() = downloadFile != null || OfflineDownloads.isDownloading(playingId)
 
+    override val playingFileId: Int get() = playingId
+
     override suspend fun open(): MediaData {
         // An item rebuilt from a saved record (Continue watching, Downloads) carries no word on
         // the chat's setting, so Telegram is asked once, off the path to the first frame.
@@ -196,6 +237,9 @@ class TelegramPlayerMedia(
         // A download plays from the Downloads folder (B3.5), before TDLib is asked anything: it is
         // not in TDLib's cache at all any more, and it plays with no connection.
         // A video cut into byte pieces plays joined, whatever is kept of any one piece.
+        // A RAR, a 7z or a ZIP volume handed over (a link, Continue watching): what it is and why
+        // it cannot play, rather than a decoder failure on bytes that are not a video.
+        com.tmplayer.data.Archives.blockedOnOpen(item.fileName, item.mimeType, item.sizeBytes, item.caption)?.let { throw IOException(it) }
         joinedPieces()?.let { return openJoined(it) }
         indexed(item.chatId, item.messageId)?.let { file ->
             downloadFile = file
@@ -211,7 +255,7 @@ class TelegramPlayerMedia(
         val streamsLow = startLowStorageIfOn(fileId)
         // The player claims the cache for every video it opens (the phone's rule): this one is
         // the cached video now, and the one before it goes, unless either is a download.
-        cache?.let { c -> background.launch { runCatching { c.claim(item, chatTitle, fileId) } } }
+        cache?.let { c -> background.launch { val _ = runCatching { c.claim(item, chatTitle, fileId) } } }
         // Fetching the whole film first is exactly what Low storage mode is there to avoid.
         if (!streamsLow && Td.localFileAvailability(fileId) != LocalFileAvailability.Complete &&
             runCatching { downloadFirst() }.getOrDefault(false)
@@ -228,13 +272,14 @@ class TelegramPlayerMedia(
             }
         }
         val bytes = TdStreamBytes(session.client, fileId)
-        bytes.start(0)
-        ActiveStreams.opened(fileId)
+        // The first read says where the download starts: a resumed video is not asked for from
+        // byte 0 and then sought away from.
+        bytes.start()
+        ActiveStreams.opened(fileId, streaming = true)
         val name = item.fileName.ifBlank { item.title }
         return TdMediaData(
             bytes = bytes,
             uri = "tdfile/$fileId/" + name.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "video" },
-            prefetchTail = TailPrefetch.wanted(name, item.mimeType),
             // The mode is taken back only once the bytes are closed, so no late read can ask TDLib
             // for the rest of the film unbounded.
             onClose = {
@@ -267,17 +312,22 @@ class TelegramPlayerMedia(
      */
     private suspend fun joinedPieces(): List<MediaItem>? {
         if (item.chatId == 0L) return null
-        if (item.isJoined) return item.pieces
-        if (item.splitPiece?.certain != true) return null
+        // A joined set may be a window's worth (Home lists a chat's newest messages): one whole
+        // from its first piece plays as handed, else the chat is searched for the rest.
+        val given = item.pieces
+        if (given.size > 1 && SplitPieces.report(given).complete) return given
+        // A ZIP that is not split plays through the same stream, as a set of one.
+        if (item.splitPiece == null && com.tmplayer.data.Archives.opensAsContainer(item.fileName)) return listOf(item)
+        if (!SplitPieces.worthLookingUp(item.fileName, handed = given)) return null
         val found = runCatching {
             val repository = ChatRepository(Td.awaitAuthorizedSession().client)
-            SplitPieces.lookUp(item) { query, cursors ->
+            SplitPieces.lookUp(item, known = given) { query, cursors ->
                 runCatching { repository.mediaPage(item.chatId, cursors, query = query, topicId = item.topicId) }.getOrNull()
             }
         }.getOrNull().orEmpty()
-        if (found.size > 1) return found
-        val kept = runCatching { SplitPieces.among(item, DesktopServices.settings.downloadsNow().map { it.toMediaItem() }) }.getOrNull()
-        return kept?.takeIf { it.size > 1 } ?: found.ifEmpty { null }
+        val kept = runCatching { SplitPieces.among(item, DesktopServices.settings.downloadsNow().map { it.toMediaItem() }) }.getOrNull()?.takeIf { it.size > 1 }
+        // A "Name.001" with no fellow piece cut alike plays as the one file it is.
+        return SplitPieces.forPlayer(SplitPieces.best(given, found, kept)).ifEmpty { null }
     }
 
     /**
@@ -287,20 +337,22 @@ class TelegramPlayerMedia(
      * Low storage mode, and a piece a seek leaves behind stops downloading.
      */
     private suspend fun openJoined(all: List<MediaItem>): MediaData {
-        val notice = SplitPieces.playerNotice(all)
-        val playable = SplitPieces.playablePieces(all)
+        val loneZip = all.size == 1 && all[0].splitPiece == null
+        val notice = if (loneZip) null else SplitPieces.playerNotice(all)
+        val playable = if (loneZip) all else SplitPieces.playablePieces(all)
         // Remembered for "Missing parts of a video" (CP76); a video found whole is forgotten.
-        background.launch { runCatching { com.tmplayer.data.PieceAlerts.notePlayed(DesktopServices.settings, all, chatTitle) } }
+        if (!loneZip) background.launch { val _ = runCatching { com.tmplayer.data.PieceAlerts.notePlayed(DesktopServices.settings, all, chatTitle) } }
         if (playable.isEmpty()) throw IOException(notice ?: L.playerNothingToPlay)
         joinedNotice = notice
         joinedIncomplete = notice != null
-        joinedItem = SplitPieces.joined(all)
+        joinedItem = if (loneZip) all.first() else SplitPieces.joined(all)
         ensureRoom()
         val session = Td.awaitAuthorizedSession()
         val client = session.client
         class Source(val piece: MediaItem, val file: File?, val fileId: Int, val size: Long)
         val sources = playable.map { piece ->
-            val file = indexed(piece.chatId, piece.messageId)
+            // A downloaded piece the disk cannot size streams instead of failing the whole video.
+            val file = indexed(piece.chatId, piece.messageId)?.takeIf { com.tmplayer.player.PieceMap.knownSize(it.length()) != null }
             if (file != null) {
                 Source(piece, file, 0, file.length())
             } else {
@@ -314,7 +366,7 @@ class TelegramPlayerMedia(
         val streamed = sources.filter { it.file == null }
         playingId = streamed.firstOrNull()?.fileId ?: playingId
         if (streamed.isNotEmpty()) {
-            cache?.let { c -> background.launch { runCatching { c.claimAll(streamed.map { it.piece.copy(title = item.title) to it.fileId }, chatTitle) } } }
+            cache?.let { c -> background.launch { val _ = runCatching { c.claimAll(streamed.map { it.piece.copy(title = item.title) to it.fileId }, chatTitle) } } }
             boundPieces(streamed.map { it.fileId })
         }
         _downloaded.value = if (streamed.isEmpty()) 1f else null
@@ -328,7 +380,7 @@ class TelegramPlayerMedia(
                 } else {
                     TdStreamBytes(client, source.fileId).also {
                         it.start(from)
-                        if (open.add(source.fileId)) ActiveStreams.opened(source.fileId)
+                        if (open.add(source.fileId)) ActiveStreams.opened(source.fileId, streaming = true)
                     }
                 }
             },
@@ -338,21 +390,59 @@ class TelegramPlayerMedia(
                     val lowStorage = LowStorageStreams.isRolling(id)
                     stopDownload(id)
                     // In Low storage mode the window is per piece: the one left goes.
-                    if (lowStorage) background.launch { runCatching { Td.deleteFile(id) } }
+                    if (lowStorage) background.launch { val _ = runCatching { Td.deleteFile(id) } }
                 }
             },
         )
-        val name = SplitPieces.baseOf(playable.first().fileName.ifBlank { item.fileName })
+        var name = SplitPieces.baseOf(playable.first().fileName.ifBlank { item.fileName })
+        var played: StreamBytes = bytes
+        if (com.tmplayer.data.Archives.opensAsContainer(name)) {
+            // A ZIP's directory is in its last piece: a missing piece means it cannot be read. A RAR
+            // set's volumes each carry their own headers, so its video plays up to the first one missing.
+            val volumes = com.tmplayer.data.ArchiveWindows.isRarVolume(playable.first().fileName)
+            if (notice != null && !volumes) throw IOException(notice)
+            val (window, inner) = try {
+                archiveWindows(bytes, if (volumes) sources.map { it.size } else null)
+            } catch (e: IOException) {
+                bytes.close()
+                throw e
+            }
+            played = window
+            name = inner
+        }
         return TdMediaData(
-            bytes = bytes,
+            bytes = played,
             uri = "tdjoin/${playable.first().fileId}/" + name.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "video" },
-            prefetchTail = TailPrefetch.wanted(name, item.mimeType),
             onClose = {
                 open.toList().forEach(::stopDownload)
                 open.clear()
                 letGoOfPieceBounds()
             },
         )
+    }
+
+    /**
+     * Reads the archive's headers through [bytes] and finds the stored video in it
+     * ([com.tmplayer.data.ArchiveWindows]): the bytes seen through its windows, one for a ZIP or a
+     * RAR, one a volume for a RAR set ([volumeSizes]), and its name. Throws an IOException with the
+     * reason when the archive cannot be read, holds no video, or its video is compressed or locked
+     * and so cannot stream. A RAR set short of a volume plays up to it, and its notice says so.
+     */
+    private suspend fun archiveWindows(bytes: StreamBytes, volumeSizes: List<Long>?): Pair<StreamBytes, String> {
+        val archive = object : com.tmplayer.data.ZipSource {
+            override val size: Long = bytes.size
+            override suspend fun read(offset: Long, length: Int): ByteArray? = bytes.readRange(offset, length)
+        }
+        return when (val opened = com.tmplayer.data.ArchiveWindows.open(archive, volumeSizes)) {
+            is com.tmplayer.data.ArchiveWindows.Opened.Refused -> throw IOException(opened.reason)
+            is com.tmplayer.data.ArchiveWindows.Opened.Plays -> {
+                if (joinedNotice == null && opened.notice != null) {
+                    joinedNotice = opened.notice
+                    joinedIncomplete = true
+                }
+                WindowedBytes(bytes, opened.windows) to opened.name
+            }
+        }
     }
 
     /** What [LowStorageStreams] gave each streamed piece, taken back once the bytes are closed. */
@@ -433,7 +523,7 @@ class TelegramPlayerMedia(
             }
         } catch (cancelled: CancellationException) {
             withContext(NonCancellable) {
-                if (!OfflineDownloads.isDownloading(fileId)) runCatching { Td.cancelDownload(fileId) }
+                if (!OfflineDownloads.isDownloading(fileId)) { val _ = runCatching { Td.cancelDownload(fileId) } }
             }
             throw cancelled
         } finally {
@@ -451,7 +541,10 @@ class TelegramPlayerMedia(
                 val size = if (f.size > 0) f.size else f.expectedSize
                 _downloaded.value = when {
                     f.local.isDownloadingCompleted -> 1f
-                    size > 0 -> (f.local.downloadedSize.toFloat() / size).coerceIn(0f, 1f)
+                    // In tenths of a percent: TDLib reports every few hundred kilobytes, and each
+                    // new figure recomposed the player screen. The screen shows whole percents,
+                    // and the stall watch still sees a tenth of one move.
+                    size > 0 -> (kotlin.math.floor(f.local.downloadedSize.toDouble() / size * 1000) / 1000).toFloat().coerceIn(0f, 1f)
                     else -> null
                 }
             }
@@ -469,7 +562,7 @@ class TelegramPlayerMedia(
         background.launch {
             // Opened again straight away (a retry, the same episode): leave the new one be.
             if (ActiveStreams.isOpen(fileId)) return@launch
-            runCatching { Td.cancelDownload(fileId) }
+            val _ = runCatching { Td.cancelDownload(fileId) }
         }
     }
 
@@ -485,24 +578,97 @@ class TelegramPlayerMedia(
      * names no episode, not even a bare "E5", is a film and asks nothing.
      */
     override suspend fun episodes(): Episodes {
-        // Started from a chat's audio: the list is the order, the next file plays when one ends.
-        com.tmplayer.data.PlayQueue.stepsFor(item)?.let { return it }
+        // Play all or Shuffle: the press decides what follows, not the video's name or the setting.
+        run?.takeIf { it.mode != com.tmplayer.data.PlayAll.Mode.Off }?.let { return playAllSteps(it) }
         val tag = EpisodeNeighbours.tagOf(item)
-        val show = EpisodeNeighbours.showOf(item) ?: return Episodes()
+        val show = EpisodeNeighbours.showOf(item) ?: return chatOrder()
         if (item.chatId == 0L) return Episodes(current = tag)
         val session = Td.awaitAuthorizedSession()
         val repository = ChatRepository(session.client)
         // In a group with topics, the neighbours are looked for in this video's own topic.
         val topic = item.topicId.takeIf { it != 0 }
             ?: runCatching { repository.topicOf(item.chatId, item.messageId) }.getOrDefault(0)
-        return EpisodeNeighbours.lookUp(item, show) { query, cursors ->
+        val steps = EpisodeNeighbours.lookUp(item, show) { query, cursors ->
             runCatching { repository.mediaPage(item.chatId, cursors, query = query, topicId = topic) }
                 .onFailure { Logger.w(TAG, "Episode lookup failed", it) }.getOrNull()
+        }
+        // A name that reads as a show but has no other episode in the chat is a video that is not
+        // an episode: the chat's order takes over, where the setting asks.
+        return if (steps.previous == null && steps.next == null) chatOrder().takeIf { it.next != null || it.previous != null } ?: steps else steps
+    }
+
+    /**
+     * After a video that is not an episode (EG-F30): with the setting on, the chat's next video in
+     * the order its grid is sorted in ([com.tmplayer.data.ChatOrder]), which autoplay, the next-up
+     * card and "Still watching?" then treat as the next episode. Nothing is asked of Telegram with
+     * the setting off or for a video with no chat; a chat that cannot be asked leaves
+     * it as a film is: the video ends on its last frame.
+     */
+    /**
+     * What follows this video in a Play all or Shuffle run (WP-32, WP-87): a list's queue is read from memory, a
+     * chat's order is [chatOrder] forced on, and a chat's Shuffle steps through one [com.tmplayer.data.PlayAll.ShufflePool].
+     */
+    private suspend fun playAllSteps(press: com.tmplayer.data.PlayAll.Request): Episodes {
+        val mode = press.mode
+        if (mode.ofList) {
+            val steps = com.tmplayer.data.PlayAll.listSteps(press.queue, item, if (mode.shuffled) press.seed else 0L)
+            return Episodes(current = EpisodeNeighbours.tagOf(item), previous = steps.previous, next = steps.next)
+        }
+        if (item.chatId == 0L) return Episodes()
+        if (!mode.shuffled) return chatOrder(force = true)
+        val settings = DesktopServices.settings
+        val session = Td.awaitAuthorizedSession()
+        val repository = ChatRepository(session.client)
+        val min = runCatching { settings.minSizeBytes.first() }.getOrDefault(com.tmplayer.data.SizeFilter.DEFAULT_MIN)
+        val max = runCatching { settings.maxSizeBytes.first() }.getOrDefault(com.tmplayer.data.SizeFilter.DEFAULT_MAX)
+        val topic = item.topicId.takeIf { it != 0 }
+            ?: runCatching { repository.topicOf(item.chatId, item.messageId) }.getOrDefault(0)
+        val unseen = unwatchedTest()
+        val pool = shufflePool ?: com.tmplayer.data.PlayAll.ShufflePool(
+            press.seed,
+            { com.tmplayer.data.SizeFilter.matches(it.sizeBytes, min, max) && unseen(it) },
+        ).also { shufflePool = it }
+        val steps = pool.steps(item) { anchor, newer ->
+            runCatching { repository.videoWindow(item.chatId, anchor, newer, topic) }
+                .onFailure { Logger.w(TAG, "Shuffle lookup failed", it) }.getOrNull()
+        }
+        return Episodes(current = EpisodeNeighbours.tagOf(item), previous = steps.previous, next = steps.next)
+    }
+
+    /**
+     * "Play all skips watched videos" (WP-32): a test that is true for every video when the setting is off, and
+     * for a video not yet watched when it is on. The watched ticks are read once here, for one step.
+     */
+    private suspend fun unwatchedTest(): (MediaItem) -> Boolean {
+        val skip = runCatching { DesktopServices.settings.playAllSkipWatchedNow() }.getOrDefault(false)
+        if (!skip) return { true }
+        val seen = runCatching { DesktopServices.watched.watched.first().keys }.getOrDefault(emptySet())
+        return { item -> com.tmplayer.data.ProgressKeys.of(item.chatId, item.messageId) !in seen }
+    }
+
+    private suspend fun chatOrder(force: Boolean = false): Episodes {
+        if (item.chatId == 0L) return Episodes()
+        val settings = DesktopServices.settings
+        if (!force && !runCatching { settings.playChatOrderNow() }.getOrDefault(false)) return Episodes()
+        val session = Td.awaitAuthorizedSession()
+        val repository = ChatRepository(session.client)
+        val sort = runCatching { settings.videoSort(item.chatId).first() }.getOrDefault(com.tmplayer.data.VideoSort.DEFAULT)
+        val min = runCatching { settings.minSizeBytes.first() }.getOrDefault(com.tmplayer.data.SizeFilter.DEFAULT_MIN)
+        val max = runCatching { settings.maxSizeBytes.first() }.getOrDefault(com.tmplayer.data.SizeFilter.DEFAULT_MAX)
+        val topic = item.topicId.takeIf { it != 0 }
+            ?: runCatching { repository.topicOf(item.chatId, item.messageId) }.getOrDefault(0)
+        val unseen = if (force) unwatchedTest() else ({ _: MediaItem -> true })
+        return com.tmplayer.data.ChatOrder.steps(item, sort, fits = { com.tmplayer.data.SizeFilter.matches(it.sizeBytes, min, max) }, fitsNext = unseen) { anchor, newer ->
+            runCatching { repository.videoWindow(item.chatId, anchor, newer, topic) }
+                .onFailure { Logger.w(TAG, "Chat order lookup failed", it) }.getOrNull()
         }
     }
 
     override fun episode(other: MediaItem): PlayerMedia =
-        TelegramPlayerMedia(other, chatTitle, downloads, cache, downloadFirst, indexed)
+        TelegramPlayerMedia(
+            other, chatTitle, downloads, cache, downloadFirst, indexed,
+            run?.let { com.tmplayer.data.PlayAll.Request(other.chatId, other.messageId, it.mode, it.seed, it.queue, shufflePool) },
+        )
 
     override suspend fun messageLink(): String? = runCatching {
         Td.client.getMessageLink(item.chatId, item.messageId, 0, 0, "", false, false).valueOrNull?.link
@@ -582,13 +748,13 @@ class TelegramPlayerMedia(
         when (decision) {
             RoomOnDisk.Decision.Proceed -> Unit
             is RoomOnDisk.Decision.Evict -> decision.fileIds.forEach { id ->
-                runCatching { Td.deleteFile(id) }
-                byId[id]?.let { runCatching { settings.forgetCachedVideo(it.chatId, it.messageId) } }
+                val _ = runCatching { Td.deleteFile(id) }
+                byId[id]?.let { val _ = runCatching { settings.forgetCachedVideo(it.chatId, it.messageId) } }
             }
             is RoomOnDisk.Decision.NotEnoughSpace -> {
                 // Asked every time the video would fit in Low storage mode; "Not now" is the refusal.
                 if (decision.fitsInLowStorage && LowStorageQuestion.ask(item)) {
-                    runCatching { settings.setLowStorageMode(true) }
+                    val _ = runCatching { settings.setLowStorageMode(true) }
                     return ensureRoom()
                 }
                 throw com.tmplayer.desktop.NotEnoughRoom(RoomOnDisk.refusal(decision.shortBytes, DesktopPaths.filesDir))
@@ -633,7 +799,7 @@ class LocalPlayerMedia(
         if (!file.isFile) throw java.io.IOException("No such file: $file")
         val rate = growingBytesPerSecond ?: return UriMediaData(file.absolutePath)
         val bytes = GrowingFileBytes(file, File(scratch, "growing-${file.name}.part"), rate)
-        return TdMediaData(bytes, "growing/${file.name}", prefetchTail = TailPrefetch.wanted(file.name, ""))
+        return TdMediaData(bytes, "growing/${file.name}")
     }
 
     override suspend fun episodes(): Episodes {

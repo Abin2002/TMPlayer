@@ -23,6 +23,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
@@ -35,7 +36,7 @@ import kotlinx.coroutines.withTimeoutOrNull
  * - [JOB_SPONSOR], once a day: the support ask ([SupportReminder.nudgeDue]) and low storage
  *   ([StorageAlerts]), neither of which needs a connection.
  * - [JOB_UPDATES], twice a day while online: a new version, said while the app is closed
- *   ([UpdateAlerts]).
+ *   ([UpdateAlerts]), or installed by itself with "Install updates by itself" on ([AutoUpdater]).
  *
  * A TV schedules none: its notifications are mostly out of sight, and Home's rows already show
  * what is new. None asks for the notification permission: each switch asks when it is turned on,
@@ -49,7 +50,7 @@ import kotlinx.coroutines.withTimeoutOrNull
  */
 class BackgroundChecks : JobService() {
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + com.tmplayer.platform.JobFailures.handler("BackgroundChecks"))
     private var running: Job? = null
 
     override fun onStartJob(params: JobParameters): Boolean {
@@ -113,22 +114,25 @@ class BackgroundChecks : JobService() {
                     settings.noticeOnNow(Notice.NewEpisodes) ||
                     settings.noticeOnNow(Notice.MissingPieces)
                 )
-            val sponsor = SupportReminder.enabled && settings.sponsorRemindersNow() &&
+            val sponsor = SupportReminder.asking && SupportReminder.notify && settings.sponsorRemindersNow() &&
                 !settings.supportCountersNow().finished
             val daily = !tv && (sponsor || settings.noticeOnNow(Notice.LowStorage))
-            val updates = !tv && Updates.enabled && settings.noticeOnNow(Notice.UpdateReady)
+            val updates = !tv && Updates.enabled &&
+                (settings.noticeOnNow(Notice.UpdateReady) || (AutoUpdater.supported && settings.updateAutoInstallNow()))
+            // Waiting for the battery is Android 8's; on 6 and 7 the checks run on schedule, which
+            // a television plugged into the wall does not notice.
             ensure(context, scheduler, JOB_NEW_VIDEOS, chats) { component ->
                 JobInfo.Builder(JOB_NEW_VIDEOS, component)
                     .setPeriodic(NEW_VIDEOS_EVERY_MS)
                     .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
-                    .setRequiresBatteryNotLow(true)
+                    .apply { if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) setRequiresBatteryNotLow(true) }
                     .setPersisted(true)
                     .build()
             }
             ensure(context, scheduler, JOB_SPONSOR, daily) { component ->
                 JobInfo.Builder(JOB_SPONSOR, component)
                     .setPeriodic(SPONSOR_EVERY_MS)
-                    .setRequiresBatteryNotLow(true)
+                    .apply { if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) setRequiresBatteryNotLow(true) }
                     .setPersisted(true)
                     .build()
             }
@@ -136,7 +140,7 @@ class BackgroundChecks : JobService() {
                 JobInfo.Builder(JOB_UPDATES, component)
                     .setPeriodic(UPDATES_EVERY_MS)
                     .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
-                    .setRequiresBatteryNotLow(true)
+                    .apply { if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) setRequiresBatteryNotLow(true) }
                     .setPersisted(true)
                     .build()
             }
@@ -149,7 +153,12 @@ class BackgroundChecks : JobService() {
             wanted: Boolean,
             build: (ComponentName) -> JobInfo,
         ) {
-            val pending = scheduler.getPendingJob(id)
+            // Asking for one job by id is Android 7's; on 6 it is found in the whole list.
+            val pending = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N) {
+                scheduler.getPendingJob(id)
+            } else {
+                scheduler.allPendingJobs.firstOrNull { it.id == id }
+            }
             when {
                 wanted && pending == null -> runCatching {
                     scheduler.schedule(build(ComponentName(context, BackgroundChecks::class.java)))
@@ -157,6 +166,13 @@ class BackgroundChecks : JobService() {
                 !wanted && pending != null -> scheduler.cancel(id)
             }
         }
+
+        /**
+         * Whether this build posts notices a person can switch (downloads, episodes, new videos, updates):
+         * Settings lists the Notifications page only then. Android does; iOS posts one fixed "Playback
+         * stopped" line and nothing else yet, so its twin of this says no (WP-38).
+         */
+        val postsNotices: Boolean get() = true
 
         /** Whether a notification posted now would be seen: allowed, and on Android 13, granted. */
         fun canNotify(context: Context): Boolean {
@@ -180,23 +196,36 @@ class BackgroundChecks : JobService() {
             val pieces = settings.noticeOnNow(Notice.MissingPieces)
             if (!newVideos && !episodes && !pieces) return
             Td.start(context)
-            val session = withTimeoutOrNull(CONNECT_WAIT_MS) { Td.awaitConnectedSession() } ?: return
-            val allowed = ChatGate.awaitReady()
-            if (newVideos) {
-                val alert = NewVideoAlerts.check(session.client, settings, allowed)
-                // With the app on screen the lists already show what came in.
-                if (alert != null && !App.inFront) postNewVideos(context, alert)
-            }
-            if (episodes) {
-                val alert = EpisodeAlerts.check(session.client, settings, WatchedStore(context), allowed)
-                if (alert != null && !App.inFront && AppNotices.allowed(context, Notice.NewEpisodes)) {
-                    AppNotices.postEpisode(context, alert)
+            // The open profile's alone (HX88): its client, its starred chats, its bookkeeping. The
+            // check runs as that profile's work, so a switch part way stops its writes, and nothing
+            // is posted once another profile is open: a sleeping profile is never checked.
+            val stamp = Accounts.stamp
+            withContext(AccountOwner(stamp)) {
+                // The open profile's own client only (HX88), never the next one's.
+                val session = Td.sessionFor(stamp, CONNECT_WAIT_MS) ?: return@withContext
+                if (!stamp.isCurrent) return@withContext
+                // A profile behind its PIN (HX88) gets no alert at all: a notification would show
+                // its chats' titles and counts on the lock screen and in the shade.
+                if (ProfileUnlock.hiddenNow() && Accounts.active.pin != null) return@withContext
+                // The kids lock and the chats the viewer added (HX27): no alert comes from a chat
+                // they never added.
+                val allowed = ChatGate.awaitBrowsing()
+                if (newVideos) {
+                    val alert = NewVideoAlerts.check(session.client, settings, allowed)
+                    // With the app on screen the lists already show what came in.
+                    if (alert != null && !App.inFront && stamp.isCurrent && !ProfileUnlock.hiddenNow()) postNewVideos(context, alert)
                 }
-            }
-            if (pieces) {
-                val alerts = PieceAlerts.check(session.client, settings, allowed, System.currentTimeMillis())
-                if (!App.inFront && AppNotices.allowed(context, Notice.MissingPieces)) {
-                    alerts.forEachIndexed { index, alert -> AppNotices.postPieces(context, alert, index) }
+                if (episodes) {
+                    val alert = EpisodeAlerts.check(session.client, settings, WatchedStore(context), allowed)
+                    if (alert != null && !App.inFront && stamp.isCurrent && !ProfileUnlock.hiddenNow() && AppNotices.allowed(context, Notice.NewEpisodes)) {
+                        AppNotices.postEpisode(context, alert)
+                    }
+                }
+                if (pieces) {
+                    val alerts = PieceAlerts.check(session.client, settings, allowed, System.currentTimeMillis())
+                    if (!App.inFront && stamp.isCurrent && !ProfileUnlock.hiddenNow() && AppNotices.allowed(context, Notice.MissingPieces)) {
+                        alerts.forEachIndexed { index, alert -> AppNotices.postPieces(context, alert, index) }
+                    }
                 }
             }
         }
@@ -208,9 +237,14 @@ class BackgroundChecks : JobService() {
             AppNotices.postLowStorage(context, words.first, words.second)
         }
 
-        /** A new version, said once, while the app is closed. */
+        /**
+         * A new version: installed by itself where the viewer asked for that (HX5), which ends the
+         * process when it does; else said once, while the app is closed.
+         */
         suspend fun checkUpdate(context: Context) {
-            if (App.inFront || !AppNotices.allowed(context, Notice.UpdateReady)) return
+            if (App.inFront) return
+            if (runCatching { AutoUpdater.runIfDue(context) }.getOrDefault(false)) return
+            if (!AppNotices.allowed(context, Notice.UpdateReady)) return
             val release = UpdateAlerts.check(SettingsStore(context)) { App.inFront } ?: return
             AppNotices.postUpdate(context, release)
         }
@@ -229,7 +263,7 @@ class BackgroundChecks : JobService() {
             val star = rung == SupportReminder.NudgeRung.Star
             val title = if (star) L.notifyStarTitle else L.notifySponsorTitle
             val body = if (star) L.notifyStarBody else L.notifySponsorBody
-            val builder = Notification.Builder(context, CHANNEL_NEWS)
+            val builder = notificationBuilder(context, CHANNEL_NEWS, OldAndroid.IMPORTANCE_LOW)
                 .setSmallIcon(R.drawable.ic_stat_support)
                 .setContentTitle(title)
                 .setContentText(body)
@@ -237,8 +271,21 @@ class BackgroundChecks : JobService() {
                 .setContentIntent(AppNotices.open(context, NOTIFY_SPONSOR) { it.putExtra(MainActivity.EXTRA_OPEN, OPEN_SUPPORT) })
                 .setAutoCancel(true)
             if (!star) {
+                // By region (SupportRegion): in India the first button is Pay by UPI and opens the
+                // support window, which is where UPI is paid from; elsewhere Buy me a coffee opens
+                // its page. Nothing is paid until the viewer presses something in the window.
+                val upiFirst = DeviceCountry.supportOrder(context).first == SupportRegion.Method.Upi
                 builder.addAction(
-                    AppNotices.action(context, R.drawable.ic_stat_support, L.supportBuyCoffee, NoticeActions.link(context, NoticeActions.LINK_COFFEE, NOTIFY_SPONSOR)),
+                    if (upiFirst) {
+                        AppNotices.action(
+                            context,
+                            R.drawable.ic_stat_support,
+                            L.supportPayUpi,
+                            AppNotices.open(context, NOTIFY_SPONSOR) { it.putExtra(MainActivity.EXTRA_OPEN, OPEN_SUPPORT) },
+                        )
+                    } else {
+                        AppNotices.action(context, R.drawable.ic_stat_support, L.supportBuyCoffee, NoticeActions.link(context, NoticeActions.LINK_COFFEE, NOTIFY_SPONSOR))
+                    },
                 )
             }
             if (SupportReminder.offersStar(counters, rung)) {
@@ -249,19 +296,19 @@ class BackgroundChecks : JobService() {
             builder.addAction(
                 AppNotices.action(context, R.drawable.ic_notify_cancel, L.notifyActionNotNow, NoticeActions.dismiss(context, NOTIFY_SPONSOR)),
             )
-            runCatching { manager(context).notify(NOTIFY_SPONSOR, builder.build()) }
+            val _ = runCatching { com.tmplayer.data.ProfileNotifications.post(context, NOTIFY_SPONSOR, builder.build(), com.tmplayer.data.ProfileNotifications.Kind.Device) }
         }
 
         private fun postNewVideos(context: Context, alert: NewVideoAlerts.Alert) {
             if (!canNotify(context)) return
             ensureChannels(context)
-            val builder = Notification.Builder(context, CHANNEL_NEW_VIDEOS)
+            val builder = notificationBuilder(context, CHANNEL_NEW_VIDEOS, OldAndroid.IMPORTANCE_DEFAULT)
                 .setSmallIcon(R.drawable.ic_stat_new_videos)
                 .setContentTitle(alert.title)
                 // Kept off the lock screen whatever the alert says: a chat's name is private.
                 .setVisibility(Notification.VISIBILITY_PRIVATE)
                 .setPublicVersion(
-                    Notification.Builder(context, CHANNEL_NEW_VIDEOS)
+                    notificationBuilder(context, CHANNEL_NEW_VIDEOS, OldAndroid.IMPORTANCE_DEFAULT)
                         .setSmallIcon(R.drawable.ic_stat_new_videos)
                         .setContentTitle(L.notifyNewVideosPrivate)
                         .build(),
@@ -269,11 +316,13 @@ class BackgroundChecks : JobService() {
                 .setContentIntent(AppNotices.open(context, NOTIFY_NEW_VIDEOS) { it.putExtra(EXTRA_OPEN_CHAT, alert.chatId ?: 0L) })
                 .setAutoCancel(true)
             alert.body?.let { builder.setContentText(it).setStyle(Notification.BigTextStyle().bigText(it)) }
-            runCatching { manager(context).notify(NOTIFY_NEW_VIDEOS, builder.build()) }
+            val _ = runCatching { com.tmplayer.data.ProfileNotifications.post(context, NOTIFY_NEW_VIDEOS, builder.build(), com.tmplayer.data.ProfileNotifications.Kind.Result) }
         }
 
         /** "TMPlayer news", quiet, "New videos", which may make a sound, and the CP76 channels. */
         fun ensureChannels(context: Context) {
+            // Android 7 and older have no channels: each notification carries its own priority there.
+            if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.O) return
             val news = NotificationChannel(CHANNEL_NEWS, L.notifyChannelNews, NotificationManager.IMPORTANCE_LOW).apply {
                 description = L.notifyChannelNewsDescription
                 setShowBadge(false)

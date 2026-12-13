@@ -32,14 +32,17 @@ class ShortcutSheetTest {
         "Mute" to { it == PlayerAction.ToggleMute },
         "Fullscreen" to { it == PlayerAction.ToggleFullscreen },
         "Picture shape" to { it == PlayerAction.CycleShape },
+        "Zoom in, out, reset" to { it is PlayerAction.ZoomStep || it == PlayerAction.ZoomReset },
         "Subtitles next, previous, on or off" to {
             it == PlayerAction.SubtitleNext || it == PlayerAction.SubtitlePrevious || it == PlayerAction.SubtitleToggle
         },
         "Audio next, previous" to { it == PlayerAction.AudioNext || it == PlayerAction.AudioPrevious },
         "Subtitles earlier, later" to { it is PlayerAction.SubtitleDelay },
+        "Subtitle size" to { it is PlayerAction.SubtitleSize },
         "Sound earlier, later" to { it is PlayerAction.AudioDelay },
         "Speed up, down, reset" to { it == PlayerAction.SpeedUp || it == PlayerAction.SpeedDown || it == PlayerAction.SpeedReset },
         "Skip intro" to { it == PlayerAction.SkipSegment },
+        "Mark the intro" to { it == PlayerAction.MarkIntro },
         "Next, previous episode" to { it == PlayerAction.NextEpisode || it == PlayerAction.PreviousEpisode },
         "Always on top" to { it == PlayerAction.AlwaysOnTop },
         "Mini player" to { it == PlayerAction.MiniPlayer },
@@ -76,9 +79,9 @@ class ShortcutSheetTest {
             presses(keys).mapNotNull { PlayerKeys.actionFor(it, KeyContext(speedIsNormal = row != "Speed up, down, reset")) }
         }.map { it.javaClass }.toSet()
         // Play, Pause and ExitFullscreen come from media keys and Esc in fullscreen, which the
-        // sheet covers under Play or pause and Back.
+        // sheet covers under Play or pause and Back; Stay is Esc with "Esc leaves the video" off.
         val expected = PlayerAction::class.java.declaredClasses.toSet() -
-            setOf(PlayerAction.Play::class.java, PlayerAction.Pause::class.java, PlayerAction.ExitFullscreen::class.java)
+            setOf(PlayerAction.Play::class.java, PlayerAction.Pause::class.java, PlayerAction.ExitFullscreen::class.java, PlayerAction.Stay::class.java)
         assertEquals(expected - reached, emptySet<Any>())
     }
 
@@ -115,9 +118,10 @@ class ShortcutSheetTest {
             "[" -> Key.LeftBracket
             "-" -> Key.Minus
             "=" -> Key.Equals
+            "0" -> Key.Zero
             else -> letter(name)
         }
-        return KeyPress(key, shift = "Shift" in mods, ctrl = "Ctrl" in mods, alt = "Alt" in mods, meta = "Cmd" in mods)
+        return KeyPress(key, shift = "Shift" in mods, ctrl = "Ctrl" in mods, alt = "Alt" in mods || "Option" in mods, meta = "Cmd" in mods)
     }
 
     private fun letter(name: String): Key = LETTERS[name] ?: error("unknown key name '$name' on the sheet")
@@ -125,7 +129,7 @@ class ShortcutSheetTest {
     private val LETTERS = mapOf(
         "A" to Key.A, "B" to Key.B, "C" to Key.C, "F" to Key.F, "G" to Key.G, "I" to Key.I, "J" to Key.J, "K" to Key.K,
         "L" to Key.L,
-        "M" to Key.M, "N" to Key.N, "P" to Key.P, "Q" to Key.Q, "R" to Key.R, "S" to Key.S, "T" to Key.T,
+        "M" to Key.M, "N" to Key.N, "O" to Key.O, "P" to Key.P, "Q" to Key.Q, "R" to Key.R, "S" to Key.S, "T" to Key.T,
         "V" to Key.V, "W" to Key.W, "X" to Key.X, "Z" to Key.Z,
     )
 

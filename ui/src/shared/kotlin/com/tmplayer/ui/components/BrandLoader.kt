@@ -1,6 +1,5 @@
 package com.tmplayer.ui.components
 
-import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.RepeatMode
@@ -12,22 +11,21 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.BasicText
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
@@ -45,19 +43,13 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.LayoutDirection
-import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
-import androidx.compose.ui.unit.sp
 import androidx.compose.runtime.CompositionLocalProvider
 import com.tmplayer.data.DeviceForm
-import com.tmplayer.i18n.L
 import com.tmplayer.ui.theme.LocalDarkTheme
 import com.tmplayer.ui.theme.LocalPureBlack
 import com.tmplayer.ui.theme.Motion
@@ -67,80 +59,73 @@ import kotlinx.coroutines.delay
 import kotlin.math.tan
 
 /**
- * The first thing anybody sees after the system's splash, and for a few seconds the only thing.
- *
- * Opening TMPlayer means waiting on TDLib to open its database, find a socket and say hello to
- * Telegram, which on a cold start over a slow connection is long enough to wonder whether the press
- * registered. So the wait shows the name, "TM" in the accent and "Player" in the text colour, with
- * a tilted band of light passing over the letters like light over glass, and under it a line that
- * changes as the wait goes on. A message that never moves reads as a hang after about five seconds.
+ * The wait while TMPlayer connects, the same on every platform and kept quiet (user, 2026-10-22:
+ * "a splash screen if needed and nothing else, or just a simple rotating loader"): the window's
+ * own ground, which the system's splash hands over to with no flash, then after [SPINNER_MS] one
+ * small white spinner in the middle, and nothing else. It used to grow words under it after a few
+ * seconds, which pushed the spinner up and read as a second loader taking over from the first
+ * (user, 2026-10-23: "just show one loader, super subtle, white"). [label] is what a screen reader
+ * says for it. A warm start is over before anything shows.
  *
  * The ground is the app's own near-black or near-white, never the wallpaper's tint, because it is
- * the colour the window was painted before the first frame (`window_background`), so the system
- * splash hands over to this with no flash. Nothing else on it has a colour but the accent.
+ * the colour the window was painted before the first frame (`window_background`).
  *
- * Phone, television and desktop share it; the sizes follow [deviceForm]. [sweepAt] places the logo's playhead, for a test
- * at one point of its loop (0 to 1), for drawing frames in a test. [below] is room under the lines
- * for a Retry once the wait has gone on too long.
+ * [sweepAt] is kept for tests that draw a frame at once: any value shows the spinner without
+ * waiting. [below] is room under the spinner for the help once the wait has gone on too long; it
+ * starts under the spinner and never moves it.
  */
 @Composable
 fun BrandLoader(
     label: String,
     modifier: Modifier = Modifier,
-    lines: List<String> = connectingLines(),
     sweepAt: Float? = null,
     below: @Composable ColumnScope.() -> Unit = {},
 ) {
     val form = deviceForm()
     val size = LoaderSizes.of(form)
 
-    // Cycles once through and then stays on the last line. Looping back to the first after
-    // suggesting the viewer check their connection would be the app forgetting what it just said.
-    var step by remember { mutableIntStateOf(0) }
-    LaunchedEffect(lines.size) {
-        for (index in lines.indices) {
-            delay(if (index == 0) FIRST_STEP_MS else STEP_MS)
-            step = index
+    val immediate = sweepAt != null
+    var spinner by remember { mutableStateOf(immediate) }
+    if (!immediate) {
+        LaunchedEffect(Unit) {
+            delay(SPINNER_MS)
+            spinner = true
         }
     }
 
-    Box(
+    BoxWithConstraints(
         modifier
             .fillMaxSize()
             .background(loaderGround())
             .padding(horizontal = size.side),
         contentAlignment = Alignment.Center,
     ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            // The app's mark, standing still (user, 2026-10-19: the moving playhead went).
-            LogoMark(size = size.logo, progress = { sweepAt?.takeIf { it >= 0f } ?: RESTING })
-            Spacer(Modifier.height(size.gap))
-            Crossfade(label, animationSpec = tween(LINE_FADE_MS, easing = Motion.Standard), label = "loaderLabel") {
-                Text(
-                    it,
-                    style = TextStyle(fontSize = size.label, lineHeight = size.label * 1.35f, fontWeight = FontWeight.Medium),
-                    color = Tone.muted,
-                    textAlign = TextAlign.Center,
-                )
-            }
-            if (lines.isNotEmpty()) {
-                Spacer(Modifier.height(6.dp))
-                Crossfade(
-                    lines[step.coerceIn(0, lines.lastIndex)],
-                    animationSpec = tween(LINE_FADE_MS, easing = Motion.Standard),
-                    label = "loaderLine",
-                ) {
-                    Text(
-                        it,
-                        style = TextStyle(fontSize = size.line, lineHeight = size.line * 1.45f),
-                        color = Tone.muted.copy(alpha = LINE_ALPHA),
-                        textAlign = TextAlign.Center,
-                        // A sentence that needs two lines breaks near the middle rather than
-                        // running the full width of a television and leaving three words under it.
-                        modifier = Modifier.widthIn(max = 420.dp),
-                    )
-                }
-            }
+        if (!spinner) return@BoxWithConstraints
+        val spinnerModifier = Modifier.size(size.spinner).semantics { contentDescription = label }
+        val ink = Tone.text.copy(alpha = SPINNER_ALPHA)
+        if (sweepAt != null) {
+            // A test's still frame: an endless spin never lets a test's clock settle.
+            androidx.compose.material3.CircularProgressIndicator(
+                progress = { sweepAt.coerceIn(0f, 1f) },
+                color = ink,
+                trackColor = Color.Transparent,
+                strokeWidth = size.stroke,
+                modifier = spinnerModifier,
+            )
+        } else {
+            androidx.compose.material3.CircularProgressIndicator(
+                color = ink,
+                trackColor = Color.Transparent,
+                strokeWidth = size.stroke,
+                modifier = spinnerModifier,
+            )
+        }
+        Column(
+            Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = maxHeight / 2 + size.spinner / 2 + size.gap),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
             below()
         }
     }
@@ -156,8 +141,6 @@ fun BrandLoader(
 fun BrandLoaderHandOff(
     label: String?,
     modifier: Modifier = Modifier,
-    /** The second line's words, or null for [connectingLines]. Empty when [below] says it instead. */
-    lines: List<String>? = null,
     below: @Composable ColumnScope.() -> Unit = {},
 ) {
     val showing = label != null
@@ -174,40 +157,25 @@ fun BrandLoaderHandOff(
     BrandLoader(
         label = shown,
         modifier = modifier.graphicsLayer { this.alpha = alpha.value },
-        lines = lines ?: connectingLines(),
         below = below,
     )
 }
-
-/**
- * What the second line says, in the order the wait earns it.
- *
- * The last two are the only advice worth giving: everything this app does needs the internet, and
- * a first launch after an install has a database to build before it can talk to anybody.
- */
-@Composable
-fun connectingLines(): List<String> = listOf(
-    L.stateConnectingSession,
-    L.stateConnectingFirstLaunch,
-    L.stateConnectingStillTrying,
-)
 
 /** The loader's ground: the window's own colour for this theme, whatever the wallpaper says. */
 @Composable
 private fun loaderGround(): Color = TmSchemes.of(LocalDarkTheme.current, LocalPureBlack.current).background
 
-/** The loader's figures for each kind of device: the mark large on a television and a desktop. */
+/** The loader's figures for each kind of device: the spinner a little larger on a television, seen from across the room. */
 private class LoaderSizes(
-    val logo: androidx.compose.ui.unit.Dp,
-    val label: TextUnit,
-    val line: TextUnit,
+    val spinner: androidx.compose.ui.unit.Dp,
+    val stroke: androidx.compose.ui.unit.Dp,
     val gap: androidx.compose.ui.unit.Dp,
     val side: androidx.compose.ui.unit.Dp,
 ) {
     companion object {
-        private val Phone = LoaderSizes(76.dp, 15.sp, 13.sp, 24.dp, 16.dp)
-        private val Tv = LoaderSizes(104.dp, 18.sp, 15.sp, 30.dp, 72.dp)
-        private val Desktop = LoaderSizes(104.dp, 17.sp, 14.sp, 30.dp, 48.dp)
+        private val Phone = LoaderSizes(24.dp, 2.dp, 24.dp, 16.dp)
+        private val Tv = LoaderSizes(32.dp, 2.5.dp, 30.dp, 72.dp)
+        private val Desktop = LoaderSizes(28.dp, 2.dp, 30.dp, 48.dp)
 
         fun of(form: DeviceForm): LoaderSizes = when (form) {
             DeviceForm.Phone -> Phone
@@ -217,10 +185,10 @@ private class LoaderSizes(
     }
 }
 
-private const val LINE_FADE_MS = 500
-private const val LINE_ALPHA = 0.72f
 private const val EXIT_MS = 420
 
-/** Long enough that a connection that lands immediately shows the first line and nothing else. */
-private const val FIRST_STEP_MS = 1_200L
-private const val STEP_MS = 5_000L
+/** White, but quiet: the spinner is the only thing on the screen and should not shout. */
+private const val SPINNER_ALPHA = 0.6f
+
+/** How long the ground stays bare: a warm start is over before the spinner would show. */
+private const val SPINNER_MS = 500L

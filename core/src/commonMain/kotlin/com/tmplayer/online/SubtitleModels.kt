@@ -7,6 +7,12 @@ import org.json.JSONObject
 enum class SubtitleProvider(val label: String) {
     OpenSubtitles("OpenSubtitles"),
     Subdl("SubDL"),
+
+    /** Malayalam subtitles from malayalamsubtitles.org, through TMPlayer's gateway; see [MsoneApi]. */
+    Msone("MSone"),
+
+    /** The viewer's own SubMaker install (a Stremio subtitles addon); see [SubMakerApi]. */
+    SubMaker("SubMaker"),
 }
 
 /**
@@ -19,7 +25,16 @@ data class SubtitleTarget(
     val hash: String? = null,
     val caption: String? = null,
     val languages: List<String> = listOf("en"),
-)
+    /** The video's IMDb id when the online details found one, which MSone searches by first. */
+    val imdb: String? = null,
+    /** Its TMDB id, which MSone's gateway turns into the IMDb id when that is not known here. */
+    val tmdb: String? = null,
+    /** The video's length when known, so a SubMaker translation can tell it has reached the end. */
+    val durationMs: Long? = null,
+) {
+    /** What a SubMaker translation job is kept under for this video: its hash, else its name and size. */
+    val videoKey: String get() = hash ?: "$fileName|$sizeBytes"
+}
 
 /** One subtitle a provider offers. [id] is OpenSubtitles' file id, or SubDL's download path. */
 data class SubtitleHit(
@@ -42,6 +57,19 @@ data class SubtitleHit(
     val featureSeason: Int? = null,
     val featureEpisode: Int? = null,
     val featureYear: Int? = null,
+    /** MSone: who translated it, and their page (https only, blank when none). */
+    val translator: String = "",
+    val translatorUrl: String = "",
+    /** MSone: the release's page on malayalamsubtitles.org, for the credit (https only). */
+    val pageUrl: String = "",
+    /** MSone: the file's own download address (https only); [MsoneApi.fetch] decides whether to use it. */
+    val link: String = "",
+    /**
+     * SubMaker: the language name of a "Make <Language>" entry, an AI translation to run on the
+     * viewer's own key; blank for a subtitle that is ready. [link] is then the address to poll. It
+     * holds the viewer's secret address, so it is never written to disk (see [toJson]).
+     */
+    val translateTo: String = "",
 ) {
     internal fun toJson(): JSONObject = JSONObject()
         .put("provider", provider.name)
@@ -58,6 +86,12 @@ data class SubtitleHit(
             featureSeason?.let { put("feature_season", it) }
             featureEpisode?.let { put("feature_episode", it) }
             featureYear?.let { put("feature_year", it) }
+            if (translator.isNotEmpty()) put("translator", translator)
+            if (translatorUrl.isNotEmpty()) put("translator_url", translatorUrl)
+            if (pageUrl.isNotEmpty()) put("page", pageUrl)
+            // SubMaker's address carries the viewer's secret token: kept in memory only.
+            if (link.isNotEmpty() && provider != SubtitleProvider.SubMaker) put("link", link)
+            if (translateTo.isNotEmpty()) put("translate_to", translateTo.take(60))
         }
 
     internal companion object {
@@ -76,6 +110,11 @@ data class SubtitleHit(
                 featureSeason = o.optInt("feature_season", 0).takeIf { it > 0 },
                 featureEpisode = o.optInt("feature_episode", 0).takeIf { it > 0 },
                 featureYear = o.optInt("feature_year", 0).takeIf { it > 0 },
+                translator = o.optString("translator"),
+                translatorUrl = MsoneApi.https(o.optString("translator_url")).orEmpty(),
+                pageUrl = MsoneApi.https(o.optString("page")).orEmpty(),
+                link = if (o.optString("provider") == SubtitleProvider.SubMaker.name) "" else MsoneApi.https(o.optString("link")).orEmpty(),
+                translateTo = o.optString("translate_to").take(60),
             )
         }.getOrNull()
 
@@ -124,6 +163,39 @@ sealed interface SubtitleNotice {
 
     /** The file arrived but held no subtitle in a format the players read. */
     data object Unreadable : SubtitleNotice
+
+    /**
+     * MSone is not answering searches: not set up yet, paused or stopped at MSone's request, or
+     * not checked yet ([MsoneState]). [message] is the gateway's own text, shown as is under ours.
+     */
+    data class MsoneOff(val state: MsoneState, val message: String? = null) : SubtitleNotice
+
+    /** MSone no longer offers the file behind a hit (an expired link, a removed file): search again. */
+    data object MsoneGone : SubtitleNotice
+
+    /** MSone's gateway asked for a minute's rest. */
+    data object MsoneBusy : SubtitleNotice
+
+    /** The video's name gave nothing MSone could search with. */
+    data object MsoneTooShort : SubtitleNotice
+
+    /** No SubMaker address is set (or it was removed): Settings, Online subtitles takes it. */
+    data object SubMakerOff : SubtitleNotice
+
+    /** The title's IMDb id is not known, and SubMaker is asked by it. */
+    data object SubMakerNoId : SubtitleNotice
+
+    /** SubMaker did not take the viewer's address (a 401, 403 or 404): check it in Settings. */
+    data object SubMakerRejected : SubtitleNotice
+
+    /** SubMaker's list answered with nothing in it for this video. */
+    data object SubMakerNoResults : SubtitleNotice
+
+    /** A translation finished with no line in it. */
+    data object SubMakerEmpty : SubtitleNotice
+
+    /** SubMaker asked for a rest (429). */
+    data object SubMakerBusy : SubtitleNotice
 }
 
 /** A search's answer: the hits, best first, and why there may be fewer than hoped. */

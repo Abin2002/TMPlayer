@@ -30,6 +30,18 @@ sealed interface UpdateState {
     /** Downloaded and handed to the platform's installer, which is now in front of the app. */
     data class Ready(val release: Release, val file: File) : UpdateState
 
+    /**
+     * Downloaded, checked and being installed by Android's package installer in a session TMPlayer
+     * holds (Android 12 and later): the app is about to close, or Android is asking first.
+     */
+    data class Installing(val release: Release) : UpdateState
+
+    /**
+     * A store (Google Play's in-app update) has downloaded the update in the background and waits
+     * for the viewer to restart TMPlayer: nothing is downloading, and "Restart to update" finishes.
+     */
+    data class Downloaded(val release: Release) : UpdateState
+
     /** What went wrong, in words, and the release it went wrong for when there was one. */
     data class Failed(val message: String, val release: Release? = null) : UpdateState
 }
@@ -40,6 +52,8 @@ val UpdateState.release: Release?
         is UpdateState.Available -> release
         is UpdateState.Downloading -> release
         is UpdateState.Ready -> release
+        is UpdateState.Installing -> release
+        is UpdateState.Downloaded -> release
         is UpdateState.Failed -> release
         else -> null
     }
@@ -52,9 +66,11 @@ val UpdateState.release: Release?
  * and only when this app asks. When it asks is [UpdateScheduler]'s business.
  *
  * Downloading is one thing and installing is another. This object does the first for the APK;
- * installing is the platform's, and on Android it means handing the file to the system, which
- * shows its own confirmation, so TMPlayer is never able to install anything silently. The desktop
- * reads the same state and installs through its own `SelfUpdate`.
+ * installing is the platform's. On Android 6 to 11 that means handing the file to the system, which
+ * shows its own confirmation; on Android 12 and later TMPlayer commits a package installer session
+ * that Android may let update the app without asking, only ever for TMPlayer's own APK signed with
+ * the same key (`SelfInstaller` in :app). The desktop reads the same state and installs through
+ * its own `SelfUpdate`.
  *
  * Each app calls [configure] once at startup, before anything reads [installedVersion].
  */
@@ -73,8 +89,34 @@ object Updates {
     @Volatile
     var enabled: Boolean = true
 
+    /**
+     * The store delivers this build's updates and tells the app about them (Google Play's in-app
+     * updates, [StoreUpdates] in :app), so the update surfaces (the dot and pill, the dialog, the
+     * version line, the Settings row) show even though [enabled] is off: nothing is fetched from
+     * GitHub, [state] is moved by [storeState] alone.
+     */
+    @Volatile
+    var viaStore: Boolean = false
+
+    /** Whether the update surfaces are drawn: this build checks GitHub itself, or its store reports. */
+    val visible: Boolean get() = enabled || viaStore
+
     private val _state = MutableStateFlow<UpdateState>(UpdateState.Idle)
     val state: StateFlow<UpdateState> = _state.asStateFlow()
+
+    private val _answeredAt = MutableStateFlow(0L)
+
+    /**
+     * When a check last got an answer, epoch milliseconds, 0 until one has: what lets the version
+     * line say "Up to date" only after a real check (WP-104). Set by a check that answers and, at
+     * launch, from the stored time of the last one ([UpdateScheduler.run]).
+     */
+    val answeredAt: StateFlow<Long> = _answeredAt.asStateFlow()
+
+    /** A check answered at [at], now or in an earlier session. Never moves backwards to 0. */
+    fun noteAnswered(at: Long) {
+        if (at > _answeredAt.value) _answeredAt.value = at
+    }
 
     /** This build's own version, as it is written on the releases page. */
     @Volatile
@@ -94,9 +136,16 @@ object Updates {
     @Volatile
     private var userAgent: String = "TMPlayer"
 
-    /** How the release is fetched; a test swaps it for an answer of its own. */
+    /** "Get test versions", read at each check so a switch in Settings counts from the next one. */
     @Volatile
-    internal var fetch: () -> Release = { UpdateFeed.latest(userAgent) }
+    private var testVersions: suspend () -> Boolean = { false }
+
+    /**
+     * How the release is fetched, given whether test versions are wanted; a test swaps it for an
+     * answer of its own.
+     */
+    @Volatile
+    internal var fetch: (testVersions: Boolean) -> Release = { tests -> UpdateFeed.newest(userAgent, tests) }
 
     /**
      * What this build is and runs on.
@@ -104,20 +153,37 @@ object Updates {
      * [abis] is Android's `Build.SUPPORTED_ABIS`; a platform without APKs passes an empty list.
      * [offers] says whether a release carries something this platform can install, so a release
      * made for one platform alone is no news on another. [connectivity] is null where the
-     * platform cannot tell.
+     * platform cannot tell. [testVersions] is the "Get test versions" setting
+     * ([UpdatePrefs.testVersions]).
      */
     fun configure(
         installedVersion: String,
         abis: List<String> = emptyList(),
         connectivity: Connectivity? = null,
         userAgent: String = "TMPlayer/$installedVersion",
+        testVersions: suspend () -> Boolean = { false },
         offers: (Release) -> Boolean = { true },
     ) {
         this.installedVersion = installedVersion
         this.abis = abis
         this.connectivity = connectivity
         this.userAgent = userAgent
+        this.testVersions = testVersions
         this.offers = offers
+    }
+
+    /**
+     * "Get test versions" was just switched, and saved. Off takes back a test version on offer
+     * (one already installed stays until the next release passes it). Either way the feed is
+     * asked again, quietly, so what is offered matches the switch now rather than hours later.
+     */
+    suspend fun testVersionsSwitched(on: Boolean, skipped: String) {
+        if (!enabled) return
+        val current = _state.value
+        if (!on && current is UpdateState.Available && ReleaseVersion.isTest(current.release.version)) {
+            _state.value = UpdateState.Idle
+        }
+        check(quiet = true, skipped = skipped)
     }
 
     private fun canTryInternet(): Boolean = connectivity?.canTryInternet() ?: true
@@ -141,7 +207,7 @@ object Updates {
         if (!enabled) return false
         val before = _state.value
         // A download or a finished one is further along than anything a check could say.
-        if (before is UpdateState.Downloading || before is UpdateState.Ready) return false
+        if (before.isInHand()) return false
 
         if (!canTryInternet()) {
             if (!quiet) _state.value = UpdateState.Failed(L.updateOffline)
@@ -149,7 +215,8 @@ object Updates {
         }
 
         if (!quiet) _state.value = UpdateState.Checking
-        val attempt = withContext(Dispatchers.IO) { runCatching { fetch() } }
+        val tests = runCatching { testVersions() }.getOrDefault(false)
+        val attempt = withContext(Dispatchers.IO) { runCatching { fetch(tests) } }
         val release = attempt.getOrNull()
         // A rate-limited API, a release with nothing for this device and a stick with no route out
         // all reach the viewer as much the same sentence, so the cause is logged as well.
@@ -157,7 +224,7 @@ object Updates {
 
         // Another check or a download may have moved on while this one waited on the network.
         val current = _state.value
-        if (current is UpdateState.Downloading || current is UpdateState.Ready) return release != null
+        if (current.isInHand()) return release != null
 
         _state.value = when {
             release == null && quiet -> before.takeIf { it is UpdateState.Available } ?: UpdateState.Idle
@@ -171,18 +238,20 @@ object Updates {
             release.version == skipped && quiet -> UpdateState.Idle
             else -> UpdateState.Available(release, skipped = release.version == skipped)
         }
+        if (release != null) noteAnswered(System.currentTimeMillis())
         return release != null
     }
 
     /**
      * Fetches the APK into [dir], checks it against the hash the feed gave, and once it is whole
-     * moves the state to [UpdateState.Ready] and returns it for the platform to install. Null when
-     * it did not arrive, with the state already saying why.
+     * moves the state to [UpdateState.Ready] (or, with [installing], to [UpdateState.Installing],
+     * for Android's installer session) and returns it for the platform to install. Null when it did
+     * not arrive, with the state already saying why.
      *
      * Android passes its cache directory: once the system has installed the APK there is no reason
      * to keep a second copy of the app around on a stick with eight gigabytes on it.
      */
-    suspend fun download(release: Release, dir: File): File? {
+    suspend fun download(release: Release, dir: File, installing: Boolean = false): File? {
         if (!enabled) return null
         val asset = apkFor(release)
         if (asset == null) {
@@ -211,10 +280,15 @@ object Updates {
                 val digest = MessageDigest.getInstance("SHA-256")
                 try {
                     connection.inputStream.use { input ->
-                        val total = connection.contentLengthLong.takeIf { it > 0 } ?: asset.size
+                        // Read from the header rather than contentLengthLong, which Android has
+                        // only from 7.0; the app installs on Android 6.
+                        val total = connection.getHeaderField("Content-Length")?.toLongOrNull()?.takeIf { it > 0 } ?: asset.size
                         target.outputStream().use { output ->
                             val buffer = ByteArray(64 * 1024)
                             var done = 0L
+                            // The state is drawn by the shell, so it moves a whole percent at a time: a 64 KB chunk
+                            // is a thousand changes to one APK, each a new value for every screen showing it.
+                            var shownPercent = -1
                             while (true) {
                                 val read = input.read(buffer)
                                 if (read < 0) break
@@ -222,7 +296,11 @@ object Updates {
                                 digest.update(buffer, 0, read)
                                 done += read
                                 if (total > 0) {
-                                    _state.value = UpdateState.Downloading(release, done.toFloat() / total)
+                                    val percent = (done * 100 / total).toInt()
+                                    if (percent != shownPercent) {
+                                        shownPercent = percent
+                                        _state.value = UpdateState.Downloading(release, done.toFloat() / total)
+                                    }
                                 }
                             }
                         }
@@ -249,13 +327,39 @@ object Updates {
             return null
         }
 
-        _state.value = UpdateState.Ready(release, file)
+        _state.value = if (installing) UpdateState.Installing(release) else UpdateState.Ready(release, file)
         return file
+    }
+
+    /**
+     * The store's answer, in a build with [viaStore]: what it offers, how far its own download
+     * is, that it waits for a restart, or why it failed. Ignored in any other build, so a stray
+     * call cannot light the dot where no store reports. [answered] notes that the store replied
+     * (so the version line can say "Up to date" after a check that found nothing).
+     */
+    fun storeState(next: UpdateState, answered: Boolean = true) {
+        if (!viaStore) return
+        _state.value = next
+        if (answered) noteAnswered(System.currentTimeMillis())
     }
 
     /** For the platform's installer to report that it could not take the file. */
     fun installFailed(message: String) {
         _state.value = UpdateState.Failed(message, _state.value.release)
+    }
+
+    /** The downloaded [file] went to the system installer's own screen after all. */
+    fun handedOver(release: Release, file: File) {
+        _state.value = UpdateState.Ready(release, file)
+    }
+
+    /**
+     * Back to offering what was being fetched or installed: the viewer said no to Android's
+     * question, or an install that nobody started (the automatic one) stopped short. Nothing to
+     * read, so no message.
+     */
+    fun backToOffer() {
+        _state.value = _state.value.release?.let { UpdateState.Available(it) } ?: UpdateState.Idle
     }
 
     /** For a platform that refuses the download before it starts, Wi-Fi only being the one. */
@@ -280,8 +384,16 @@ object Updates {
 
     /** "Skip this version": the item and the popup go, for this version only. */
     fun skip() {
-        if (_state.value !is UpdateState.Downloading) _state.value = UpdateState.Idle
+        val now = _state.value
+        if (now !is UpdateState.Downloading && now !is UpdateState.Installing && now !is UpdateState.Downloaded) {
+            _state.value = UpdateState.Idle
+        }
     }
+
+    /** A download, an APK handed over or an install under way: further along than a check. */
+    private fun UpdateState.isInHand(): Boolean =
+        this is UpdateState.Downloading || this is UpdateState.Ready || this is UpdateState.Installing ||
+            this is UpdateState.Downloaded
 
     private const val TAG = "Updates"
 }

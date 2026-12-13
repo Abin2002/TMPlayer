@@ -16,6 +16,7 @@ import com.tmplayer.ui.player.CastRemote
 import com.tmplayer.ui.player.CastRemoteActions
 import com.tmplayer.ui.player.CastRemoteState
 import com.tmplayer.ui.theme.TmMaterialTheme
+import com.tmplayer.desktop.assumeShots
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -66,6 +67,13 @@ class CastRemoteRenderTest {
     private val trouble = playing.copy(phase = CastPhase.Failed, error = "The TV couldn't play this video.", showsPause = false, note = null)
     private val buffering = playing.copy(phase = CastPhase.Buffering, note = "Your TV can't play this video's sound, so the phone converts it.", speed = 1.5f, subtitlesOn = false, volumeFixed = true)
 
+    // A transcode: the progress card under the note, and the slow word with it.
+    private val converting = playing.copy(
+        note = "Your TV can't play this format directly, so the phone converts it.",
+        converting = com.tmplayer.cast.TranscodeProgress(0, 802_000, 1_442_000, 1.6f),
+    )
+    private val convertingSlow = converting.copy(converting = com.tmplayer.cast.TranscodeProgress(600_000, 640_000, 0, 0.8f, slow = true))
+
     private class Form(val name: String, val widthDp: Int, val heightDp: Int, val density: Float)
 
     private val forms = listOf(
@@ -75,32 +83,47 @@ class CastRemoteRenderTest {
     )
 
     @Test
-    fun `the desktop casting panel is one compact card`() {
-        val client = CastClient(CastDevice("id", "Living Room TV", "Chromecast", java.net.InetAddress.getLoopbackAddress()))
-        val engine = CastPlaybackEngine(client) { CastTitle("Episode 4") }
+    fun `the desktop casting panel is one compact card, for a Cast TV and a DLNA one`() {
+        val loopback = java.net.InetAddress.getLoopbackAddress()
+        val dlna = com.tmplayer.cast.dlna.DlnaDevice(
+            com.tmplayer.cast.dlna.DeviceDescription(
+                "uuid:t", "Bedroom TV", "Acme", "T1000", null,
+                com.tmplayer.cast.dlna.DlnaService("urn:schemas-upnp-org:service:AVTransport:1", "http://127.0.0.1/av"), null, null,
+            ),
+            loopback, "http://127.0.0.1/d.xml",
+        )
+        val targets = listOf(
+            "cast" to CastTarget.of(CastDevice("id", "Living Room TV", "Chromecast", loopback)),
+            "dlna" to CastTarget.of(dlna),
+        )
         val out = File("build/cast-shots").apply { mkdirs() }
-        for ((label, status) in listOf("starting" to PlaybackStatus(), "failed" to PlaybackStatus(error = "The TV couldn't play this video."))) {
-            val png = ImageComposeScene(1280, 720, Density(1f)) {
-                PlayerTheme {
-                    Box(Modifier.fillMaxSize().background(Color(0xFF0B0D10))) {
-                        CastingPanel(engine, status, onPlayHere = {})
+        for ((kind, target) in targets) {
+            val receiver = Receiver.of(target)
+            val engine = CastPlaybackEngine(receiver) { CastTitle("Episode 4") }
+            for ((label, status) in listOf("starting" to PlaybackStatus(), "failed" to PlaybackStatus(error = "The TV couldn't play this video."))) {
+                val png = ImageComposeScene(1280, 720, Density(1f)) {
+                    PlayerTheme {
+                        Box(Modifier.fillMaxSize().background(Color(0xFF0B0D10))) {
+                            CastingPanel(engine, status, onPlayHere = {})
+                        }
                     }
+                }.use { scene ->
+                    scene.render(0)
+                    scene.render(1_000_000_000).encodeToData(org.jetbrains.skia.EncodedImageFormat.PNG)!!.bytes
                 }
-            }.use { scene ->
-                scene.render(0)
-                scene.render(1_000_000_000).encodeToData(org.jetbrains.skia.EncodedImageFormat.PNG)!!.bytes
+                assertTrue(png.size > 2_000)
+                out.resolve("desktop-panel-$kind-$label.png").writeBytes(png)
             }
-            assertTrue(png.size > 2_000)
-            out.resolve("desktop-panel-$label.png").writeBytes(png)
+            engine.abandon()
+            receiver.close()
         }
-        engine.abandon()
-        client.close()
     }
 
     @Test
     fun `the cast remote draws on every form in both themes`() {
+        assumeShots()
         val out = File("build/cast-shots").apply { mkdirs() }
-        for (form in forms) for (dark in listOf(false, true)) for ((label, state) in listOf("playing" to playing, "buffering" to buffering, "failed" to trouble)) {
+        for (form in forms) for (dark in listOf(false, true)) for ((label, state) in listOf("playing" to playing, "buffering" to buffering, "failed" to trouble, "converting" to converting, "converting-slow" to convertingSlow)) {
             val w = (form.widthDp * form.density).toInt()
             val h = (form.heightDp * form.density).toInt()
             val png = ImageComposeScene(w, h, Density(form.density)) {

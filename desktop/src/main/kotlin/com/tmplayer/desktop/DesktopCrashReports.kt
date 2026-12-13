@@ -63,6 +63,23 @@ object DesktopCrashReports {
     @Volatile
     private var limits: CrashLimits? = null
 
+    /** The daily limit of Report stutter events (WP-25), one a day for each kind of video. Set by [watch]. */
+    @Volatile
+    private var stutterReporter: com.tmplayer.data.StutterReporter? = null
+
+    /**
+     * The player's Report stutter (WP-25): sent only with crash reporting on and only when the
+     * numbers show a stutter ([com.tmplayer.data.StutterReport.worthSending]); with it off nothing
+     * is built, counted or queued. Writes a small file, so off the main thread.
+     */
+    fun reportStutter(facts: com.tmplayer.data.StutterReport.Facts): Boolean {
+        if (!available) return false
+        return runCatching { stutterReporter?.report(facts, ENGINE) == true }.getOrDefault(false)
+    }
+
+    /** The engine name the stutter counts go by: mpv on the desktop. */
+    private const val ENGINE = "mpv"
+
     /** When [watch] ran, for how far into the run a crash came. */
     private var startedAtNanos = System.nanoTime()
 
@@ -91,10 +108,14 @@ object DesktopCrashReports {
         val file = File(dir, "pending.json")
         this.file = file
         limits = CrashLimits(File(dir, "limits.json"))
+        stutterReporter = com.tmplayer.data.StutterReporter(
+            enabled = { enabledNow && started },
+            limits = com.tmplayer.data.StutterLimits(File(dir, "stutter.json")),
+        )
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->
             lastUncaught = error
-            if (!enabledNow) runCatching { record(error) }
+            if (!enabledNow) { val _ = runCatching { record(error) } }
             previous?.uncaughtException(thread, error)
         }
     }
@@ -163,6 +184,10 @@ object DesktopCrashReports {
      * against the day's limits.
      */
     private fun gate(event: SentryEvent): SentryEvent? {
+        // A Report stutter press (WP-25): the stutter's own scrub, only tags it allows, only with the switch on.
+        if (com.tmplayer.data.StutterReport.isStutter(event)) {
+            return if (enabledNow) com.tmplayer.data.StutterReport.scrub(stamp(event)) else null
+        }
         val record = sendingRecord
         val kept = when {
             record != null && event.eventId == record.second -> {
@@ -221,7 +246,7 @@ object DesktopCrashReports {
      * Always send box, in the viewer's language where the settings can still be read.
      */
     private fun askBeforeStart(settings: SettingsStore) {
-        runCatching {
+        val _ = runCatching {
             val saved = runBlocking { withTimeout(READ_MILLIS) { settings.language.first() } }
             Translator.select(saved, listOf(Locale.getDefault().toLanguageTag()))
         }
@@ -245,7 +270,7 @@ object DesktopCrashReports {
             answer == null -> _pending.value = true
             answer.first -> {
                 if (answer.second) {
-                    runCatching { runBlocking { settings.setCrashReports(true) } }
+                    val _ = runCatching { runBlocking { settings.setCrashReports(true) } }
                     start(true)
                 }
                 sendPending()
@@ -300,7 +325,7 @@ object DesktopCrashReports {
      */
     fun beforeStartupFailure(error: Throwable) {
         if (!available) return
-        runCatching {
+        val _ = runCatching {
             if (error !== lastUncaught) {
                 if (enabledNow && started) {
                     val mechanism = Mechanism().apply {
@@ -319,6 +344,40 @@ object DesktopCrashReports {
     }
 
     /**
+     * A failure the app caught and carried on from (HX10): a background job that threw
+     * ([com.tmplayer.platform.JobFailures]). Sent as an error only with the switch on; with it
+     * off nothing is written, since nothing stopped. The same gate and limits as a crash.
+     */
+    fun handled(error: Throwable) {
+        if (!available || !enabledNow || !started) return
+        val _ = runCatching { Sentry.captureException(error) { scope -> scope.level = SentryLevel.ERROR } }
+    }
+
+    /**
+     * A screen that failed while it was drawn or used, which the window put away behind its error
+     * card instead of closing (HX10, [com.tmplayer.desktop.ui.WindowRecovery]). It is a crash in
+     * all but name, so it goes where an uncaught one would: sent with the switch on, and with it
+     * off written down and asked about at once, since the window is still there to ask.
+     */
+    fun contained(error: Throwable) {
+        if (!available) return
+        val _ = runCatching {
+            if (enabledNow && started) {
+                val mechanism = Mechanism().apply {
+                    type = "WindowException"
+                    isHandled = false
+                }
+                Sentry.captureException(ExceptionMechanismException(mechanism, error, Thread.currentThread())) { scope ->
+                    scope.level = SentryLevel.FATAL
+                }
+            } else {
+                record(error)
+                _pending.value = true
+            }
+        }
+    }
+
+    /**
      * Turns reporting off and closes the SDK. The flag is cleared first, so a crash during the
      * close is dropped by the gate rather than sent by a half shut client.
      */
@@ -326,7 +385,7 @@ object DesktopCrashReports {
     fun stop() {
         enabledNow = false
         if (!started) return
-        runCatching { Sentry.close() }
+        val _ = runCatching { Sentry.close() }
         started = false
         Logger.i(TAG, "Crash reporting is off.")
     }

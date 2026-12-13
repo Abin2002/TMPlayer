@@ -12,10 +12,12 @@ import com.tmplayer.data.NetworkFacts
 import com.tmplayer.data.NetworkKind
 import com.tmplayer.i18n.L
 import com.tmplayer.i18n.Translator
+import com.tmplayer.ui.DrainMainLooperRule
 import com.tmplayer.ui.components.BrandLoader
 import com.tmplayer.ui.theme.TmMaterialTheme
 import org.junit.After
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
@@ -33,6 +35,10 @@ import java.io.File
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class ConnectHelpRenderTest {
+
+    /** A state write left on the looper must not silence Compose for the next test (HX92). */
+    @get:Rule
+    val drain = DrainMainLooperRule()
 
     @After
     fun tearDown() {
@@ -56,7 +62,7 @@ class ConnectHelpRenderTest {
     @androidx.compose.runtime.Composable
     private fun Stalled() {
         val s = Translator.messages
-        BrandLoader(label = L.stateConnecting, lines = emptyList(), sweepAt = 0.5f) {
+        BrandLoader(label = L.stateConnecting, sweepAt = 0.5f) {
             ConnectingHelpView(
                 status = connectStepLabel(ConnectStep.Connecting, s),
                 stalled = true,

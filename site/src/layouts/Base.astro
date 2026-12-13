@@ -1,7 +1,7 @@
 ---
 // Every page's <html>, <head> and the parts of <body> around the page's own markup.
 //
-// The head carries what CLAUDE.md's SEO checklist asks of every page: title, description,
+// The head carries what site/AGENTS.md's SEO checklist asks of every page: title, description,
 // canonical, robots, author, Open Graph with the image's type and size, og:locale, the four
 // twitter: tags, the icons and the manifest. On a localized page it adds the hreflang alternates
 // with x-default, og:locale:alternate and the tm-langs block app.js reads for the language
@@ -12,7 +12,9 @@ import appUrl from '../scripts/app.js?url';
 import KaoNotice from '../components/KaoNotice.astro';
 import GetBar from '../components/GetBar.astro';
 import CoffeeCard from '../components/CoffeeCard.astro';
+import SupportDialog from '../components/support/SupportDialog.astro';
 import CoffeeDialog from '../components/CoffeeDialog.astro';
+import UpiDialog from '../components/UpiDialog.astro';
 import { buildString, jsStrings, published, text } from '../i18n/t';
 import { pageUrl } from '../i18n/links';
 import { ORIGIN, type PageId } from '../i18n/langs';
@@ -137,6 +139,18 @@ const strings = lang.path ? jsStrings(lang) : {};
     // The Keep Android Open notice, once closed, stays closed without a flash on the next page.
     if (localStorage.getItem('tm-kao-closed')) { document.documentElement.className += ' kao-off'; }
   } catch (e) {}
+  /* The support ladder (app.js, tm-support): sup-ask lets the slim support cards show, decided
+     here so they never pop in and shift the page; sup-quiet is someone who supported or asked not
+     to be asked, and hides the floating card too. Never for a crawler. Storage that throws still
+     gets the quiet card (nothing can be remembered, so nothing escalates). */
+  var cls = '';
+  try {
+    var s = JSON.parse(localStorage.getItem('tm-support') || '{}') || {};
+    if (s.never === true || s.gave === true) { cls = ' sup-quiet'; }
+    else if (!(s.step >= 3) && !(Number(s.until) > Date.now())) { cls = ' sup-ask'; }
+  } catch (e) { cls = ' sup-ask'; }
+  if (/bot|crawl|spider|slurp|preview|lighthouse/i.test(navigator.userAgent || '')) { cls = ''; }
+  document.documentElement.className += cls;
 })();
 </script>
 <slot name="head" />
@@ -146,11 +160,19 @@ const strings = lang.path ? jsStrings(lang) : {};
 {notice && <KaoNotice />}
 <slot />
 {getBar && <GetBar />}
-{/* The Buy Me a Coffee card, everywhere but the pages whose one job is another button: download,
-    install, the support page (which is the offer itself) and the 404. */}
-{!notFound && page !== 'download' && page !== 'install' && path !== '/support/' && <CoffeeCard />}
+{/* The Buy Me a Coffee card, everywhere but the support page (which is the offer itself) and the
+    404. The download and install pages carry it too (user, 2026-11-01): they are the busiest pages
+    and the moment somebody gets the app is the moment the offer makes sense. On a phone it stands
+    above the download bar (.get-bar-on .bmc-float). */}
+{!notFound && path !== '/support/' && <CoffeeCard />}
+{/* The support sheet over the page (SupportDialog): opened by app.js only after a press on a
+    download or a slim card's Sponsor, under the shared snooze ladder. The timed popup it replaces
+    stays retired (user, 2026-11-03: it could read as a paid project). */}
+{!notFound && path !== '/support/' && <SupportDialog />}
 {/* Where the support links open the Buy Me a Coffee page, over the site. */}
 <CoffeeDialog />
+{/* And where Pay by UPI opens, on anything that cannot answer a upi:// link. */}
+<UpiDialog />
 {Object.keys(strings).length > 0 && <script type="application/json" id="tm-strings" set:html={json(strings)} is:inline></script>}
 <script is:inline src={appUrl}></script>
 <!--

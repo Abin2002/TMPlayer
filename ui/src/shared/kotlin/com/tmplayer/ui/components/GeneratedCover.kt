@@ -1,11 +1,13 @@
 package com.tmplayer.ui.components
 
+import com.tmplayer.ui.theme.tileFootScrim
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -14,6 +16,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
@@ -21,6 +24,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.tmplayer.data.MediaItem
 import com.tmplayer.data.MediaName
+import com.tmplayer.data.NameColour
+import com.tmplayer.ui.icons.TmIcons
 import com.tmplayer.ui.theme.OnArt
 import com.tmplayer.ui.theme.Scrims
 import java.util.Locale
@@ -43,8 +48,11 @@ data class Cover(
  * thumbnail. A grey square with one letter on it reads as broken, and a chat of forty of them as a
  * chat that failed to load, so a file with no picture gets a cover that looks intended instead.
  *
- * A diagonal gradient in one of eight dark pairs, chosen by the chat and the title so a file
- * keeps its colour and every part of one course shares it; the title at the bottom start, white,
+ * A diagonal gradient in one of eight dark pairs, chosen by the title alone so a file keeps its
+ * colour, every part of one course shares it, and the same film posted in two chats wears the same
+ * one; a soft light in the top start corner, so the cover has depth rather than a flat fill; a
+ * faint Hugeicons PlayCircle in the middle, so the tile reads as a video waiting for its poster
+ * rather than an empty one; the title at the bottom start, white,
  * over [Scrims.tileFoot]; and where the name carries an episode, a part, a lecture or a chapter
  * number, that number set large and faint at the top end, so a course reads as a numbered set.
  *
@@ -54,7 +62,9 @@ data class Cover(
  *
  * [compact] is for a tile under about 160 dp wide (the phone's grid), where the title takes a
  * smaller style and two lines. [showTitle] off leaves the colour and the number, for a slot
- * whose title is written beside it anyway, or one too small to hold any text.
+ * whose title is written beside it anyway, or one too small to hold any text. [playMark] off
+ * drops the faint play mark in the middle: a hero ([EdgeBackdrop]) has the name and Resume over
+ * it, where the mark only sat behind the words.
  */
 @Composable
 fun GeneratedCover(
@@ -62,10 +72,35 @@ fun GeneratedCover(
     modifier: Modifier = Modifier,
     compact: Boolean = false,
     showTitle: Boolean = true,
+    playMark: Boolean = true,
 ) {
     val (start, end) = CoverArt.Pairs[cover.pair]
     val inset = if (compact) 8.dp else 12.dp
-    Box(modifier.background(Brush.linearGradient(listOf(start, end)))) {
+    Box(
+        modifier
+            .background(Brush.linearGradient(listOf(start, end)))
+            .drawWithCache {
+                // A light falling from the top start corner, over the gradient and under the words.
+                // Made once per size: a new gradient on every frame cost the Mi TV stick a second
+                // of its main thread while the loading screen animated over this cover (F7).
+                val glow = Brush.radialGradient(
+                    listOf(OnArt.copy(alpha = GLOW_ALPHA), Color.Transparent),
+                    center = androidx.compose.ui.geometry.Offset(size.width * 0.15f, size.height * 0.1f),
+                    radius = maxOf(size.width, size.height) * 0.85f,
+                )
+                onDrawBehind { drawRect(glow) }
+            },
+    ) {
+        // A faint play mark in the middle, so the cover reads as a video waiting for its poster
+        // rather than a blank tile (user, 2026-11-01).
+        if (playMark) {
+            Icon(
+                TmIcons.PlayCircle,
+                contentDescription = null,
+                tint = OnArt.copy(alpha = PLAY_MARK_ALPHA),
+                modifier = Modifier.align(Alignment.Center).size(if (compact) 40.dp else 56.dp),
+            )
+        }
         cover.number?.let { number ->
             Text(
                 number.toString(),
@@ -89,7 +124,7 @@ fun GeneratedCover(
             }
         }
         if (showTitle && cover.title.isNotBlank()) {
-            Box(Modifier.fillMaxSize().background(Scrims.tileFoot))
+            Box(Modifier.fillMaxSize().tileFootScrim())
             Text(
                 cover.title,
                 style = (if (compact) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleMedium)
@@ -115,17 +150,11 @@ object CoverArt {
      * Eight hand-tuned dark pairs, the lighter stop first: indigo, teal, plum, rust, forest, sea
      * blue, violet and olive. Every stop keeps white text at 6.9:1 or better, so the title is
      * readable on the cover with no scrim at all, and the scrim only adds to it.
+     *
+     * Kept in core as [NameColour.Pairs], since a chat with no photo wears the same eight
+     * ([NameArt]) and the web app has to draw them too.
      */
-    val Pairs: List<Pair<Color, Color>> = listOf(
-        Color(0xFF34397A) to Color(0xFF15173A),
-        Color(0xFF145A5A) to Color(0xFF082A2C),
-        Color(0xFF6A2A5E) to Color(0xFF2A1028),
-        Color(0xFF7A3524) to Color(0xFF30140D),
-        Color(0xFF245C34) to Color(0xFF0D2716),
-        Color(0xFF1F4A7E) to Color(0xFF0C1D38),
-        Color(0xFF4A3680) to Color(0xFF1C1438),
-        Color(0xFF6B5719) to Color(0xFF2B230A),
-    )
+    val Pairs: List<Pair<Color, Color>> = NameColour.Pairs.map { (light, deep) -> Color(light) to Color(deep) }
 
     /** The cover for [item], with [chatTitle]'s initial where the screen does not say the chat. */
     fun of(item: MediaItem, chatTitle: String? = null): Cover =
@@ -148,20 +177,26 @@ object CoverArt {
         return Cover(
             title = title,
             number = parsed.episode ?: numeral(name) ?: caption?.let(::numeral),
-            pair = pairIndex(chatId, title),
+            pair = pairIndex(title),
             chatInitial = chatTitle?.let(::initial),
         )
     }
 
     /**
-     * Which of the [Pairs] a title in a chat wears. A hash of the two, so it is the same on every
-     * launch and every device, and every episode of a show (whose parsed titles match) shares it.
+     * Which of the [Pairs] a title wears. A hash of its words, case and spacing aside, so it is the
+     * same on every launch, every device and in every chat, and every episode of a show (whose
+     * parsed titles match) shares it. The hash is spread before it is folded, since titles that
+     * differ by one letter at the end would otherwise sit in neighbouring pairs.
      */
-    fun pairIndex(chatId: Long, title: String): Int {
-        val chat = (chatId xor (chatId ushr 32)).toInt()
-        val words = title.trim().lowercase(Locale.ROOT).hashCode()
-        return Math.floorMod(chat * 31 + words, Pairs.size)
+    fun pairIndex(title: String): Int {
+        var h = title.trim().lowercase(Locale.ROOT).replace(SPACES, " ").hashCode()
+        h = h xor (h ushr 16)
+        h *= 0x45d9f3b
+        h = h xor (h ushr 16)
+        return Math.floorMod(h, Pairs.size)
     }
+
+    private val SPACES = Regex("""\s+""")
 
     /**
      * The number a course or a set of parts puts in its names: "Lecture 07" gives 7, "Part 4" 4,
@@ -192,6 +227,12 @@ object CoverArt {
 
 /** How faint the big number is: a mark on the colour, never competing with the title. */
 private const val NUMERAL_ALPHA = 0.22f
+
+/** The light in the top start corner: enough to give the colour depth, never a bright spot. */
+private const val GLOW_ALPHA = 0.10f
+
+/** The centre play mark: a hint the tile is a video, not a competitor to the title or number. */
+private const val PLAY_MARK_ALPHA = 0.20f
 
 /** The chat's initial sits on a disc of white at this alpha. */
 private const val INITIAL_FILL_ALPHA = 0.18f

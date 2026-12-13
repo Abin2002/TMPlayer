@@ -6,6 +6,18 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import com.tmplayer.ui.theme.Floating
@@ -27,20 +39,99 @@ fun TmAlertDialog(
     icon: (@Composable () -> Unit)? = null,
     title: (@Composable () -> Unit)? = null,
     text: (@Composable () -> Unit)? = null,
+    /**
+     * Under a remote, the buttons leave the first focus alone: [text] holds the answers and puts
+     * the remote on the one it recommends itself (the sync question, HX96).
+     */
+    textTakesFocus: Boolean = false,
 ) {
+    // A computer driven by a remote (the desktop's big-screen mode): the dialog takes the remote
+    // as it opens, on the button that changes nothing (else the only one), and its arrows walk
+    // the buttons, which a desktop dialog leaves to Tab.
+    val remote = LocalRemoteArrows.current
     AlertDialog(
         onDismissRequest = onDismissRequest,
-        confirmButton = confirmButton,
+        confirmButton = if (remote) {
+            { DialogRemotePart(onDismissRequest, takeFocus = dismissButton == null && !textTakesFocus, content = confirmButton) }
+        } else {
+            confirmButton
+        },
         // Drawn over the dialog's own surface, which is the same size and shape, so the hairline
         // sits exactly on its edge.
-        modifier = modifier.border(floatingBorder(), Floating.DialogShape),
-        dismissButton = dismissButton,
+        modifier = modifier.border(floatingBorder(), Floating.DialogShape).escapeCloses(onDismissRequest),
+        dismissButton = if (remote && dismissButton != null) {
+            { DialogRemotePart(onDismissRequest, takeFocus = !textTakesFocus, content = dismissButton) }
+        } else {
+            dismissButton
+        },
         icon = icon,
         title = title,
-        text = text,
+        text = if (remote && text != null) {
+            { DialogRemotePart(onDismissRequest, takeFocus = false, content = text) }
+        } else {
+            text
+        },
         shape = Floating.DialogShape,
         containerColor = FloatingTone.dialog,
     )
+}
+
+/**
+ * Esc closes a dialog, whichever layer implementation draws it: the desktop's dialog layer and a
+ * tablet's hardware keyboard do not all send it to the dismiss request themselves. Only a bare Esc
+ * (a chord is somebody else's), and only while focus is inside the dialog; the press is spent
+ * here, so the page under it never hears the same key.
+ */
+internal fun Modifier.escapeCloses(onDismiss: () -> Unit): Modifier = onPreviewKeyEvent { event ->
+    val bare = !event.isCtrlPressed && !event.isAltPressed && !event.isMetaPressed && !event.isShiftPressed
+    if (event.key == Key.Escape && bare) {
+        if (event.type == KeyEventType.KeyDown) onDismiss()
+        true
+    } else {
+        false
+    }
+}
+
+/**
+ * True where the window is driven by a remote, so a dialog's arrows move between its buttons and
+ * the dialog takes the remote as it opens. The desktop's big-screen mode provides it; the phone
+ * and the television never do (the television's dialogs are its own).
+ */
+val LocalRemoteArrows = androidx.compose.runtime.staticCompositionLocalOf { false }
+
+/**
+ * A part of a dialog under a remote: the arrows a control inside did not use move focus, Back
+ * (Backspace, which a text field keeps for itself) closes the dialog, and with [takeFocus] the
+ * part takes the remote when the dialog opens.
+ */
+@Composable
+private fun DialogRemotePart(onDismiss: () -> Unit, takeFocus: Boolean, content: @Composable () -> Unit) {
+    val focus = androidx.compose.ui.platform.LocalFocusManager.current
+    val first = androidx.compose.runtime.remember { androidx.compose.ui.focus.FocusRequester() }
+    androidx.compose.foundation.layout.Box(
+        Modifier
+            .then(if (takeFocus) Modifier.focusRequester(first) else Modifier)
+            .onKeyEvent { event ->
+                if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
+                when (event.key) {
+                    Key.DirectionLeft -> focus.moveFocus(FocusDirection.Left)
+                    Key.DirectionRight -> focus.moveFocus(FocusDirection.Right)
+                    Key.DirectionUp -> focus.moveFocus(FocusDirection.Up)
+                    Key.DirectionDown -> focus.moveFocus(FocusDirection.Down)
+                    Key.Backspace -> {
+                        onDismiss()
+                        true
+                    }
+                    else -> false
+                }
+            },
+    ) { content() }
+    if (takeFocus) {
+        androidx.compose.runtime.LaunchedEffect(Unit) {
+            androidx.compose.runtime.withFrameNanos { }
+            val _ = runCatching { first.requestFocus() }
+        }
+    }
 }
 
 /** Material's dropdown menu with the menu fill, the menu corner and the floating hairline. */

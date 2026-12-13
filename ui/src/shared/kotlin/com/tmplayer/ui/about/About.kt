@@ -4,6 +4,7 @@ import com.tmplayer.data.SupportReminder
 import com.tmplayer.i18n.L
 import com.tmplayer.online.OnlineSubtitles
 import com.tmplayer.online.OnlineMetadata
+import com.tmplayer.ui.components.Service
 
 /**
  * What the About screen says, the same on phone, TV and desktop: the licence line, every link it
@@ -27,6 +28,16 @@ object About {
     const val EMAIL = "hello@tmplayer.org"
     const val SPONSORS = "https://github.com/sponsors/dracu-lah"
     const val COFFEE = "https://buymeacoffee.com/nevil.dev"
+
+    /**
+     * Paying by UPI, which Buy Me a Coffee cannot take (user, 2026-11-01): it takes cards and
+     * PayPal, and most of the people who use TMPlayer pay by UPI instead, so the way they would
+     * have chipped in was missing. [UPI_LINK] is what a UPI app answers and what the code on the
+     * television and the desktop holds, so GPay, PhonePe, Paytm, BHIM or a bank app all take it.
+     * A phone opens the link; anything without a UPI app shows the code and [UPI_ID] to copy.
+     */
+    const val UPI_ID = "nevilnicks4321@okaxis"
+    const val UPI_LINK = "upi://pay?pa=$UPI_ID&pn=TMPlayer&cu=INR&tn=TMPlayer%20support"
     const val SITE = "https://tmplayer.org/"
     const val SUPPORT_PAGE = "https://tmplayer.org/support/"
     const val OPENSUBTITLES = "https://www.opensubtitles.com"
@@ -34,6 +45,9 @@ object About {
     const val TMDB = "https://www.themoviedb.org"
     const val TVMAZE = "https://www.tvmaze.com"
     const val ANILIST = "https://anilist.co"
+    const val OMDB = "https://www.omdbapi.com"
+    const val WIKIDATA = "https://www.wikidata.org"
+    const val SENTRY = "https://sentry.io"
 
     /**
      * The support page, tagged with the place the viewer came from (`card1`, `card2`, `card3`,
@@ -50,7 +64,7 @@ object About {
     val SUPPORT_NOTE: String get() = L.aboutSupportNote
 
     /** A link and the sentence under it. */
-    data class Link(val title: String, val detail: String, val url: String)
+    data class Link(val title: String, val detail: String, val url: String, val service: Service? = null)
 
     /**
      * A heading and the links under it. [note] is a line drawn under the heading, if any, and
@@ -139,14 +153,15 @@ object About {
             listOf(
                 Link(L.aboutPrivacy, L.aboutPrivacyDetail, PRIVACY),
                 Link(L.aboutLawfulUse, L.aboutLawfulUseDetail, LEGAL),
+                Link("Sentry", L.aboutSentryDetail, SENTRY, Service.Sentry),
             ),
         ),
         Group(
             L.aboutContact,
             listOf(
                 Link(L.aboutEmail, EMAIL, "mailto:$EMAIL"),
-                Link(L.aboutTelegramChannel, L.aboutTelegramChannelDetail, "https://t.me/tmplayerapp"),
-                Link(L.aboutTelegramGroup, L.aboutTelegramGroupDetail, "https://t.me/tmplayer_chat"),
+                Link(L.aboutTelegramChannel, L.aboutTelegramChannelDetail, "https://t.me/tmplayer_chat/1376", Service.Telegram),
+                Link(L.aboutTelegramGroup, L.aboutTelegramGroupDetail, "https://t.me/tmplayer_chat", Service.Telegram),
                 Link("GitHub Discussions", L.aboutDiscussionsDetail, "$SOURCE/discussions"),
                 // Moved here (and to Settings' language picker) from the tour's first page.
                 Link(L.onboardingHelpTranslate, L.onboardingHelpTranslateBody, com.tmplayer.ui.onboarding.Onboarding.TRANSLATE_URL),
@@ -156,8 +171,8 @@ object About {
             Group(
                 L.onlineAboutGroup,
                 listOf(
-                    Link("OpenSubtitles.com", L.onlineAboutDetail, OPENSUBTITLES),
-                    Link("SubDL", L.onlineAboutSubdlDetail, SUBDL),
+                    Link("OpenSubtitles.com", L.onlineAboutDetail, OPENSUBTITLES, Service.OpenSubtitles),
+                    Link("SubDL", L.onlineAboutSubdlDetail, SUBDL, Service.SubDl),
                 ),
             )
         } else {
@@ -167,9 +182,11 @@ object About {
             Group(
                 L.metadataAboutGroup,
                 listOf(
-                    Link("TMDB", L.metadataAboutTmdbDetail, TMDB),
-                    Link("TVmaze", L.metadataAboutTvmazeDetail, TVMAZE),
-                    Link("AniList", L.metadataAboutAnilistDetail, ANILIST),
+                    Link("TMDB", L.metadataAboutTmdbDetail, TMDB, Service.Tmdb),
+                    Link("TVmaze", L.metadataAboutTvmazeDetail, TVMAZE, Service.TvMaze),
+                    Link("AniList", L.metadataAboutAnilistDetail, ANILIST, Service.AniList),
+                    Link("OMDb", L.metadataAboutOmdbDetail, OMDB, Service.Omdb),
+                    Link("Wikidata", L.metadataAboutWikidataDetail, WIKIDATA, Service.Wikidata),
                 ),
                 note = L.metadataAboutNotice,
                 tmdbLogo = true,

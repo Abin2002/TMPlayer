@@ -1,5 +1,8 @@
 package com.tmplayer.ui.browse
 
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -20,6 +23,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import com.tmplayer.ui.components.loadWhenShown
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -45,12 +49,14 @@ import kotlinx.coroutines.launch
  * The window's link flow on Android (CP79), on a phone and a television alike: whatever asked
  * for a link ([LinkRequests]: Search, a pinned post, another app's t.me or tg:// link) is opened
  * here. A post plays ([onPlay], from the link's start time) or opens its chat; an invite or a
- * public chat is shown first, and joined only with Join pressed.
+ * public chat the account is not in is shown, and opened in Telegram itself, never joined here
+ * (HX30).
  */
 @Composable
 internal fun TelegramLinkHost(onPlay: (MediaItem, String) -> Unit, onOpenChat: (ChatSummary) -> Unit) {
     val scope = rememberCoroutineScope()
     val toast = rememberToast()
+    val context = LocalContext.current
     val flow = remember {
         LinkFlow(
             scope = scope,
@@ -60,6 +66,7 @@ internal fun TelegramLinkHost(onPlay: (MediaItem, String) -> Unit, onOpenChat: (
             },
             onOpenChat = onOpenChat,
             say = toast,
+            onOpenExternal = { url -> context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) },
         )
     }
     val asked by LinkRequests.asked.collectAsState()
@@ -97,7 +104,7 @@ private fun LinkStepSheet(step: LinkStep, flow: LinkFlow) {
                 (if (preview.isChannel) L.chatsKindChannels else L.chatsKindGroups),
                 preview.memberCount.takeIf { it > 0 }?.let { if (preview.isChannel) s.chatsInfoSubscribers(it) else s.chatsInfoMembers(it) },
             ).joinToString("  ·  ")
-            JoinSheet(
+            NotMemberSheet(
                 title = preview.title,
                 facts = facts,
                 about = preview.description,
@@ -106,16 +113,9 @@ private fun LinkStepSheet(step: LinkStep, flow: LinkFlow) {
                 note = when {
                     preview.paid -> s.linkInvitePaid
                     preview.createsJoinRequest -> s.linkRequestNote
-                    else -> s.linkJoinNote
+                    else -> s.linkNotMember
                 },
-                joinLabel = when {
-                    preview.createsJoinRequest -> s.linkRequestJoin
-                    preview.isChannel -> s.linkJoinChannel
-                    else -> s.linkJoinGroup
-                },
-                canJoin = !preview.paid,
-                joining = step.joining,
-                onJoin = flow::join,
+                onOpenTelegram = flow::openInTelegram,
                 onLook = null,
                 onDismiss = flow::dismiss,
             )
@@ -128,21 +128,14 @@ private fun LinkStepSheet(step: LinkStep, flow: LinkFlow) {
                 info.memberCount?.let { if (channel) s.chatsInfoSubscribers(it) else s.chatsInfoMembers(it) },
                 info.username?.let { "@$it" },
             ).joinToString("  ·  ")
-            JoinSheet(
+            NotMemberSheet(
                 title = info.summary.title,
                 facts = facts,
                 about = info.about.orEmpty(),
                 photo = info.bigPhotoFileId.takeIf { it != 0 } ?: info.summary.photoFileId,
                 miniThumbnail = info.summary.miniThumbnail,
-                note = if (info.joinByRequest) s.linkRequestNote else s.linkJoinNote,
-                joinLabel = when {
-                    info.joinByRequest -> s.linkRequestJoin
-                    channel -> s.linkJoinChannel
-                    else -> s.linkJoinGroup
-                },
-                canJoin = true,
-                joining = step.joining,
-                onJoin = flow::join,
+                note = if (info.joinByRequest) s.linkRequestNote else s.linkNotMember,
+                onOpenTelegram = flow::openInTelegram,
                 onLook = flow::look,
                 onDismiss = flow::dismiss,
             )
@@ -150,19 +143,19 @@ private fun LinkStepSheet(step: LinkStep, flow: LinkFlow) {
     }
 }
 
-/** A chat shown before joining: its picture, name, facts and description, then Join (CP79). */
+/**
+ * A chat the account is not in (CP79, HX30): its picture, name, facts and description, then
+ * Open in Telegram. This app never joins it; only Telegram does.
+ */
 @Composable
-private fun JoinSheet(
+private fun NotMemberSheet(
     title: String,
     facts: String,
     about: String,
     photo: Int,
     miniThumbnail: ByteArray?,
     note: String,
-    joinLabel: String,
-    canJoin: Boolean,
-    joining: Boolean,
-    onJoin: () -> Unit,
+    onOpenTelegram: () -> Unit,
     onLook: (() -> Unit)?,
     onDismiss: () -> Unit,
 ) {
@@ -178,28 +171,25 @@ private fun JoinSheet(
             }
         }
         ChoiceList {
-            if (canJoin) {
-                // While the join is under way the line says so and a second press does nothing.
-                ChoiceLine(
-                    if (joining) s.linkJoining else joinLabel,
-                    modifier = Modifier.focusRequester(first),
-                    detail = s.linkJoinDetail,
-                    icon = TmIcons.Add,
-                    enabled = !joining,
-                    onClick = onJoin,
-                )
-            }
+            ChoiceLine(
+                s.linkOpenInTelegram,
+                modifier = Modifier.focusRequester(first),
+                detail = s.linkOpenInTelegramDetail,
+                icon = TmIcons.OpenExternal,
+                onClick = onOpenTelegram,
+            )
             if (onLook != null) {
-                ChoiceLine(s.linkLookFirst, detail = s.linkLookFirstDetail, icon = TmIcons.ArrowForward, enabled = !joining, onClick = onLook)
+                ChoiceLine(s.linkLookFirst, detail = s.linkLookFirstDetail, icon = TmIcons.ArrowForward, onClick = onLook)
             }
         }
-        if (canJoin) FocusOnOpen(first)
+        FocusOnOpen(first)
     }
 }
 
 /**
  * Videos listed from somewhere other than the chat's grid (CP81): a chat's round videos or the
- * comments under a post. A press plays one; a failed or slow page says so with Try again.
+ * comments under a post. A press plays one and leaves the list open under the player; a failed or
+ * slow page says so with Try again.
  */
 @Composable
 internal fun MoreVideosSheet(
@@ -235,7 +225,8 @@ internal fun MoreVideosSheet(
                         detail = detail.ifBlank { null },
                         icon = TmIcons.Play,
                     ) {
-                        onDismiss()
+                        // The list stays open under the player, so Back from the video comes
+                        // back to the line it was played from; [onPlay] closes it where it should go.
                         onPlay(item)
                     }
                 }
@@ -246,12 +237,25 @@ internal fun MoreVideosSheet(
                     Spacer(Modifier.width(12.dp))
                     Text(s.commonLoading, color = Tone.muted)
                 }
-                state.failure != null && !state.done -> Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text(state.failure.orEmpty(), color = Tone.muted, modifier = Modifier.weight(1f))
+                // A flow: Try again wraps under the words at a large font rather than squeezing them.
+                state.failure != null && !state.done -> @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+                androidx.compose.foundation.layout.FlowRow(
+                    Modifier.padding(16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(state.failure.orEmpty(), color = Tone.muted)
                     com.tmplayer.ui.components.TmButton(onClick = list::loadMore) { Text(s.commonTryAgain) }
                 }
                 state.failure != null -> Text(state.failure.orEmpty(), color = Tone.muted, modifier = Modifier.padding(16.dp))
-                !state.done -> ChoiceLine(if (round) s.gridAudioMore else s.detailCommentsMore, icon = TmIcons.Add, modifier = if (state.items.isEmpty()) Modifier.focusRequester(first) else Modifier) { list.loadMore() }
+                !state.done -> ChoiceLine(
+                    if (round) s.gridAudioMore else s.detailCommentsMore,
+                    icon = TmIcons.Add,
+                    // The next page as the foot comes into view, as a grid reads on.
+                    modifier = (if (state.items.isEmpty()) Modifier.focusRequester(first) else Modifier)
+                        .loadWhenShown(list::loadMore),
+                ) { list.loadMore() }
                 state.items.isEmpty() -> Text(empty, color = Tone.muted, modifier = Modifier.padding(16.dp))
             }
         }
@@ -292,66 +296,3 @@ internal fun PinnedEntry(pinned: com.tmplayer.data.PinnedPost, onPlay: (MediaIte
     }
 }
 
-/**
- * Forward to a chat (CP82): Saved Messages first, then people and groups as Telegram lists them,
- * filtered as typed on a phone. A press forwards and closes; the toast says where it went.
- */
-@Composable
-internal fun ForwardPickerSheet(item: MediaItem, onDismiss: () -> Unit) {
-    val s = LocalStrings.current
-    val toast = rememberToast()
-    val targets = rememberForwardTargets()
-    val first = remember { FocusRequester() }
-    var query by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf("") }
-    var sending by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
-    val touch = com.tmplayer.ui.components.isTouch()
-    ChoiceSheet(title = s.keepForwardTitle, note = item.title, onDismiss = onDismiss, onClose = onDismiss, fullScreen = true) {
-        if (touch && targets != null && targets.size > FILTER_FROM) {
-            androidx.compose.material3.OutlinedTextField(
-                value = query,
-                onValueChange = { query = it },
-                singleLine = true,
-                placeholder = { Text(s.keepForwardSearch) },
-                leadingIcon = { androidx.compose.material3.Icon(TmIcons.Search, contentDescription = null) },
-                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
-            )
-        }
-        ChoiceList {
-            val shown = targets?.filter { query.isBlank() || it.title.contains(query.trim(), ignoreCase = true) }
-            when {
-                shown == null -> Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Spinner(size = 18.dp, strokeWidth = 2.dp)
-                    Spacer(Modifier.width(12.dp))
-                    Text(s.commonLoading, color = Tone.muted)
-                }
-                shown.isEmpty() -> Text(s.keepForwardNone, color = Tone.muted, modifier = Modifier.padding(16.dp))
-                else -> shown.forEachIndexed { at, chat ->
-                    ChoiceLine(
-                        chat.title,
-                        modifier = if (at == 0) Modifier.focusRequester(first) else Modifier,
-                        detail = chat.kind.label.takeIf { chat.kind != com.tmplayer.data.ChatKind.Saved },
-                        icon = if (chat.kind == com.tmplayer.data.ChatKind.Saved) TmIcons.Bookmark else if (chat.kind == com.tmplayer.data.ChatKind.Group) TmIcons.Group else TmIcons.Person,
-                        enabled = !sending,
-                    ) {
-                        sending = true
-                        toast(s.keepForwarding)
-                        com.tmplayer.App.backgroundScope.launchForward(item, chat, toast)
-                        onDismiss()
-                    }
-                }
-            }
-        }
-        if (!targets.isNullOrEmpty()) FocusOnOpen(first, key = targets.size)
-    }
-}
-
-/** Forwards on the app's scope, so the closed sheet does not take the forward with it. */
-private fun kotlinx.coroutines.CoroutineScope.launchForward(item: MediaItem, chat: ChatSummary, toast: (String) -> Unit) {
-    launch(kotlinx.coroutines.Dispatchers.Main) {
-        val toSaved = chat.kind == com.tmplayer.data.ChatKind.Saved
-        toast(forwardVideo(item, if (toSaved) null else chat.id, chat.title))
-    }
-}
-
-/** Past this many chats a phone's picker offers a field to find one by name. */
-private const val FILTER_FROM = 8

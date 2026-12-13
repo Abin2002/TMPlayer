@@ -39,6 +39,8 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -78,11 +80,11 @@ import com.tmplayer.ui.theme.Tone
 import com.tmplayer.ui.theme.focusRing
 
 /*
- * The detail panel (R5), shared by the phone, the television and the desktop: what a video is,
- * what can be done with it, and room for a poster and an overview once online metadata arrives.
- * Each platform puts its own chrome round it: a bottom sheet on the phone, a side pane in a window
- * of its own on the television, a side pane over the page on the desktop. Which actions it offers
- * is decided by [com.tmplayer.data.DetailActions], not here.
+ * The detail panel (R5) for a narrow pane: what a video is, what can be done with it, and room
+ * for a poster and an overview once online metadata arrives. The television puts it in a side
+ * pane in a window of its own; the desktop draws the large [WideDetailPanel] on a sheet over the
+ * page instead, and the phone its own page ([MediaDetailScreen]). Which actions it offers is
+ * decided by [com.tmplayer.data.DetailActions], not here.
  *
  * With posters and overviews on ([OnlineMetadata]), a match adds the provider's picture over the
  * video's own, a poster beside the title, the episode's name, and the overview in place of the
@@ -99,7 +101,53 @@ data class DetailRow(
     val onSelect: () -> Unit,
     /** A download under way, 0 to 1, for the ring round its button; null for anything else. */
     val progress: Float? = null,
-)
+    /** A place held for a button still on its way (the trailer): laid out, unseen, unreachable. */
+    val placeholder: Boolean = false,
+    /**
+     * False for a line that only says how things stand (a video already downloaded): drawn
+     * dimmed and does nothing, but a remote can still stand on it, so focus is not thrown
+     * elsewhere when the Download button it was on turns into this.
+     */
+    val enabled: Boolean = true,
+    /**
+     * The icon the round button wears while this line is a switch that is ON (Watched, Watch later):
+     * the button then draws filled, so it reads as a button that is pressed in and not as a status
+     * (Raju 5.1). Null for a step, and for a switch that is off.
+     */
+    val stateIcon: ImageVector? = null,
+    /** A live line about this row under the buttons ("Downloading, 5 percent, 140 MB of 2.6 GB"); null for none. */
+    val status: String? = null,
+) {
+    /** The icon the round button draws: [stateIcon] while the switch is on. */
+    val roundIcon: ImageVector get() = stateIcon ?: icon
+
+    /** Whether the round button draws as a switch that is on. */
+    val on: Boolean get() = stateIcon != null
+}
+
+/**
+ * The line under the round buttons while this video is coming down (Raju 5.2): where it stands, how far, and how much.
+ * "Downloading, 5 percent, 140.2 MB of 2.59 GB"; a download that waits or stopped says that instead of "Downloading".
+ * Pure so a test can hold the words to the figures.
+ */
+fun downloadStatusLine(progress: com.tmplayer.data.OfflineDownloads.Progress, s: Messages): String {
+    val stage = when (progress.stage) {
+        com.tmplayer.data.OfflineDownloads.Stage.Running, com.tmplayer.data.OfflineDownloads.Stage.Moving -> s.gridStageDownloading
+        com.tmplayer.data.OfflineDownloads.Stage.Paused -> s.gridStagePausedLong
+        com.tmplayer.data.OfflineDownloads.Stage.Queued -> s.gridStageQueued
+        com.tmplayer.data.OfflineDownloads.Stage.Offline, com.tmplayer.data.OfflineDownloads.Stage.Yielding -> s.gridStageWaiting
+        com.tmplayer.data.OfflineDownloads.Stage.NoWifi -> s.gridStageNoWifi
+        com.tmplayer.data.OfflineDownloads.Stage.Failed -> s.gridStageFailed
+    }
+    val percent = progress.fraction?.let { s.formatter.percent(it.toDouble()) }
+    val size = when {
+        progress.totalBytes > 0 && progress.downloadedBytes > 0 ->
+            s.commonOfTotal(done = s.formatter.bytes(progress.downloadedBytes), total = s.formatter.bytes(progress.totalBytes))
+        progress.totalBytes > 0 -> s.formatter.bytes(progress.totalBytes)
+        else -> null
+    }
+    return listOfNotNull(stage, percent.takeIf { progress.downloadedBytes > 0 }, size).joinToString(", ")
+}
 
 /**
  * The usual wording and icon for [action]. A platform overrides a line where it knows more, such
@@ -124,16 +172,20 @@ fun detailRow(
             onSelect = onSelect,
         )
         DetailAction.Play -> DetailRow(action, s.commonPlay, TmIcons.Play, onSelect = onSelect)
+        DetailAction.PlayInTmPlayer -> DetailRow(action, s.externalPlayInTmplayer, TmIcons.Play, s.externalPlayInTmplayerDetail, onSelect = onSelect)
         DetailAction.StartOver -> DetailRow(action, s.detailStartOver, TmIcons.Refresh, s.detailStartOverDetail, onSelect = onSelect)
         DetailAction.MarkWatched -> DetailRow(action, s.gridMarkWatched, TmIcons.Check, s.gridMarkWatchedDetail, onSelect = onSelect)
-        DetailAction.MarkUnwatched -> DetailRow(action, s.gridMarkUnwatched, TmIcons.Close, s.gridMarkUnwatchedDetail, onSelect = onSelect)
+        DetailAction.MarkUnwatched -> DetailRow(action, s.gridMarkUnwatched, TmIcons.Close, s.gridMarkUnwatchedDetail, onSelect = onSelect, stateIcon = TmIcons.Check)
         DetailAction.AddWatchLater -> DetailRow(action, s.detailWatchLaterAdd, TmIcons.Clock, s.detailWatchLaterAddDetail, onSelect = onSelect)
-        DetailAction.RemoveWatchLater -> DetailRow(action, s.detailWatchLaterRemove, TmIcons.Close, onSelect = onSelect)
+        DetailAction.RemoveWatchLater -> DetailRow(action, s.detailWatchLaterRemove, TmIcons.Close, onSelect = onSelect, stateIcon = TmIcons.Clock)
+        DetailAction.AddToList -> DetailRow(action, s.listsAddTo, TmIcons.List, s.listsAddToDetail, onSelect = onSelect)
+        DetailAction.RemoveFromHistory ->
+            DetailRow(action, s.browseRemoveFromHistory, TmIcons.History, s.browseRemoveFromHistoryDetail, destructive = true, onSelect = onSelect)
         DetailAction.Download -> DetailRow(action, s.gridDownload, TmIcons.Download, withFree(s.gridDownloadDetail), onSelect = onSelect)
         DetailAction.SaveToDownloads ->
             DetailRow(action, s.gridSaveToDownloads, TmIcons.Download, withFree(s.gridSaveToDownloadsDetail), onSelect = onSelect)
         DetailAction.InDownloads -> DetailRow(action, s.gridInDownloads, TmIcons.Download, s.gridInDownloadsDetail, onSelect = onSelect)
-        DetailAction.RemoveDownload -> DetailRow(action, s.gridRemoveDownload, TmIcons.Close, destructive = true, onSelect = onSelect)
+        DetailAction.RemoveDownload -> DetailRow(action, s.gridRemoveDownload, TmIcons.Delete, destructive = true, onSelect = onSelect)
         DetailAction.CancelDownload -> DetailRow(action, s.gridCancelRunning, TmIcons.Close, onSelect = onSelect)
         DetailAction.SelectVideos -> DetailRow(action, s.gridSelectVideos, TmIcons.Checklist, s.gridSelectVideosDetail, onSelect = onSelect)
         DetailAction.Share -> DetailRow(action, s.commonShare, TmIcons.Share, onSelect = onSelect)
@@ -148,24 +200,11 @@ fun detailRow(
         )
         DetailAction.SplitCopy -> DetailRow(action, s.gridNotSameVideo, TmIcons.Remove, s.gridNotSameVideoDetail, onSelect = onSelect)
         DetailAction.JoinCopies -> DetailRow(action, s.gridSameVideoAgain, TmIcons.Add, onSelect = onSelect)
-        DetailAction.WrongMatch -> DetailRow(action, s.gridWrongMatch, TmIcons.VisibilityOff, s.gridWrongMatchDetail, onSelect = onSelect)
-        DetailAction.UseMatch -> DetailRow(action, s.gridMatchAgain, TmIcons.Image, onSelect = onSelect)
-        DetailAction.Rename -> DetailRow(action, s.gridRename, TmIcons.Edit, s.gridRenameDetail, onSelect = onSelect)
+        DetailAction.FixVideo -> DetailRow(action, s.fixTitle, TmIcons.Edit, s.fixDetail, onSelect = onSelect)
         DetailAction.CommentVideos -> DetailRow(action, s.detailCommentsVideos, TmIcons.Chats, onSelect = onSelect)
-        DetailAction.ForwardToSaved -> DetailRow(action, s.keepForwardSaved, TmIcons.Bookmark, s.keepForwardSavedDetail, onSelect = onSelect)
-        DetailAction.ForwardToChat -> DetailRow(action, s.keepForwardChat, TmIcons.Send, s.keepForwardChatDetail, onSelect = onSelect)
         DetailAction.ExportCopy -> DetailRow(action, s.keepExportGallery, TmIcons.Image, s.keepExportGalleryDetail, onSelect = onSelect)
+        DetailAction.Report -> DetailRow(action, s.reportLabel, TmIcons.Warning, s.reportVideoDetail, onSelect = onSelect)
     }
-}
-
-/**
- * A forward line for a video whose chat restricts saving and forwarding: it stays on the page
- * and says why under its name, and its press says it again rather than trying (CP82).
- */
-fun DetailRow.refusedForwarding(item: MediaItem, say: (String) -> Unit): DetailRow {
-    if (action != DetailAction.ForwardToSaved && action != DetailAction.ForwardToChat) return this
-    val why = com.tmplayer.data.KeepVideo.reason(com.tmplayer.data.KeepVideo.verdict(item.canBeSaved, null)) ?: return this
-    return copy(detail = why, onSelect = { say(why) })
 }
 
 /**
@@ -206,14 +245,16 @@ fun MediaDetailPanel(
     /**
      * Only the everyday buttons under Play (watched, watch later, download, the trailer), and the
      * rest (the chat, the corrections, share, open elsewhere) centred at the foot of the panel, as
-     * a phone's video page has them. The desktop's pane asks for it; the TV keeps one row.
+     * a phone's video page has them. The TV keeps one row.
      */
     actionsAtFoot: Boolean = false,
 ) {
     val s = LocalStrings.current
-    val corrections by com.tmplayer.data.VideoCorrections.state.collectAsState()
+    // The screen's one collector when it has one, rather than a second of its own.
+    val corrections by com.tmplayer.ui.components.rememberCorrections()
     val parsed = remember(item, corrections) { com.tmplayer.data.SeriesShelf.episodeOf(item, corrections) }
-    val matched = com.tmplayer.ui.online.rememberMatched(item)
+    val matchedState = com.tmplayer.ui.online.rememberMatchedState(item)
+    val matched = matchedState.value
     val meta = matched?.info
     // "small-shelf-part-1" reads as a title once its joiners are spaces; a name with spaces in it
     // already chose its own punctuation and keeps it. A match's own title wins, in the UI language.
@@ -228,6 +269,10 @@ fun MediaDetailPanel(
     // never where a platform passed its own picture and words.
     val extras = rememberMetaExtras(meta.takeIf { poster == null && overview == null })
     val trailers = rememberTrailerLauncher()
+    // The trailer's player, once for the page and outside its list: placed in the list's first
+    // item it was composed twice while the first paint's list handed over to the live one, and
+    // two players opened one over the other (sound over a black screen, 2026-10-22).
+    TrailerHost(trailers)
 
     val cover = rememberCover(item)
     // A record's item (opened from Continue watching, say) carries no thumbnail: its picture is
@@ -235,8 +280,15 @@ fun MediaDetailPanel(
     val art = rememberArtItem(item)
     val source = remember(item.id, art, cover, meta?.wideUrl) { BackdropSource(art.miniThumbnail, art.thumbnailFileId, cover, meta?.wideUrl) }
     val facts = remember(item) { MediaFacts.of(item) }
+    // The picture the viewer chose for this video ("Fix this video"), over any online poster.
+    val ownPoster = rememberOwnPosterUrl(item)
     val online = OnlineMetadata.current
-    val metadataOff = online != null && poster == null && overview == null && !online.settings.collectAsState().value.enabled
+    // Collected once here: read behind the conditions below, a collector started and stopped as
+    // the poster or the overview came and went.
+    val metaEnabled = online?.let { com.tmplayer.ui.components.rememberMetaSettings(it) }?.value?.enabled
+    val metadataOff = online != null && poster == null && overview == null && metaEnabled != true
+    // Why there is no poster, in one line with the action that fixes it (TS): never where the platform brought its own picture.
+    val posterWhy = rememberPosterWhy(item, matched = meta != null || poster != null || overview != null, settled = matchedState.settled)
 
     Column(
         modifier
@@ -272,10 +324,10 @@ fun MediaDetailPanel(
         }
 
         Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.Bottom) {
-            meta?.posterUrl?.let { url ->
+            (ownPoster ?: meta?.posterUrl)?.let { url ->
                 Box(
                     Modifier
-                        .width(if (compactArt) DETAIL_POSTER_TV else DETAIL_POSTER)
+                        .width(if (compactArt) DETAIL_POSTER_TV * com.tmplayer.ui.theme.LocalCoverSize.current.factor else DETAIL_POSTER)
                         .aspectRatio(2f / 3f)
                         .clip(RoundedCornerShape(Corner.Small))
                         .background(Tone.surfaceHigh),
@@ -290,7 +342,7 @@ fun MediaDetailPanel(
                 Text(
                     heading,
                     // The page's display size, a step down beside a poster in a pane this narrow.
-                    style = if (meta?.posterUrl != null) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.displaySmall.trackedFor(heading),
+                    style = if (ownPoster != null || meta?.posterUrl != null) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.displaySmall.trackedFor(heading),
                     fontWeight = FontWeight.Bold,
                     color = Tone.text,
                     maxLines = 3,
@@ -298,7 +350,7 @@ fun MediaDetailPanel(
                     modifier = Modifier.semantics { heading() },
                 )
                 // Where the name came from: the provider's match and what backed it, or the file.
-                if (online?.settings?.collectAsState()?.value?.enabled == true) {
+                if (metaEnabled == true) {
                     Text(
                         meta?.let { m -> m.year?.let { s.detailMatchedAs(m.title, it.toString()) } ?: s.detailMatchedAsNoYear(m.title) }
                             ?: s.detailFromFileName,
@@ -316,13 +368,15 @@ fun MediaDetailPanel(
                 listOfNotNull(
                     (parsed.year ?: meta?.year)?.let { Fact(it.toString()) },
                     item.durationSec.takeIf { it > 0 }?.let { Fact(s.formatter.duration(it.toLong())) },
-                    facts.resolution?.let { Fact(it, chip = true) },
                     item.sizeBytes.takeIf { it > 0 }?.let { Fact(com.tmplayer.data.SplitPieces.sizeFact(item, s.formatter.size(it))) },
                     chatTitle.takeIf { it.isNotBlank() }?.let { Fact(it) },
                     Fact(s.detailWatchedLine, accent = true).takeIf { finished },
                 ),
             )
-            MetaFactsLines(extras)
+            // The picture and the sound the file declares (resolution first, then what a player saw): FormatFacts.
+            com.tmplayer.ui.components.FormatBadgeRow(com.tmplayer.ui.components.rememberFormatTags(item), explain = true)
+            // The file's own length is on the facts line already.
+            MetaFactsLines(extras, runtime = item.durationSec <= 0)
             ResumeLine(watched, finished, item.durationSec)
             PiecesMissingLine(item)
         }
@@ -346,10 +400,6 @@ fun MediaDetailPanel(
         val others = buildList {
             addAll(rows.drop(1).filter { !actionsAtFoot || it.action in HEADLINE_ACTIONS })
             extras?.trailer?.let { trailer -> add(DetailRow(DetailAction.Play, s.metadataTrailer, TrailerIcon, onSelect = { trailers.open(trailer) })) }
-            // Posters and overviews are off: one button to turn them on from here, as Settings can.
-            if (metadataOff && !actionsAtFoot) {
-                add(DetailRow(DetailAction.Play, s.metadataTurnOn, TmIcons.Info, s.metadataTurnOnDetail, onSelect = { online?.setEnabled(true) }))
-            }
         }
         if (others.isNotEmpty()) {
             // Centred under Play on a phone, as on a video's page and a show's.
@@ -359,11 +409,14 @@ fun MediaDetailPanel(
                 horizontalArrangement = Arrangement.spacedBy(4.dp, if (centred) Alignment.CenterHorizontally else Alignment.Start),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                others.forEach { RoundAction(it.label, it.icon, it.onSelect, destructive = it.destructive, detail = it.detail, short = roundLabel(it, s)) }
+                others.forEach { RoundAction(it.label, it.roundIcon, it.onSelect, destructive = it.destructive, detail = it.detail, short = roundLabel(it, s), progress = it.progress, enabled = it.enabled, on = it.on) }
             }
         }
         extras?.trailer?.let { trailer -> trailers.unopened?.takeIf { it == trailer }?.let { TrailerQr(it, Modifier.padding(vertical = 8.dp)) } }
-        TrailerHost(trailers)
+        // No poster: why, and the one thing that fixes it (this is also where "turn on posters" lives now).
+        if (poster == null && overview == null) {
+            posterWhy?.let { PosterWhyLine(it, onTurnOn = { online?.setEnabled(true) }, onFix = fixMatchOf(rows), modifier = Modifier.fillMaxWidth()) }
+        }
 
         // A film the chat posted several times over: every copy by quality and size, one click away.
         Versions(item, onPickCopy, chatTitle, copyStarted)
@@ -384,9 +437,6 @@ fun MediaDetailPanel(
             // Things done now and then, out of the way of Play.
             val rest = buildList {
                 addAll(rows.drop(1).filter { it.action !in HEADLINE_ACTIONS })
-                if (metadataOff) {
-                    add(DetailRow(DetailAction.Play, s.metadataTurnOn, TmIcons.Info, s.metadataTurnOnDetail, onSelect = { online?.setEnabled(true) }))
-                }
             }
             if (rest.isNotEmpty()) {
                 FlowRow(
@@ -394,7 +444,7 @@ fun MediaDetailPanel(
                     horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    rest.forEach { RoundAction(it.label, it.icon, it.onSelect, destructive = it.destructive, detail = it.detail, short = roundLabel(it, s)) }
+                    rest.forEach { RoundAction(it.label, it.roundIcon, it.onSelect, destructive = it.destructive, detail = it.detail, short = roundLabel(it, s), progress = it.progress, enabled = it.enabled, on = it.on) }
                 }
             }
         }
@@ -434,9 +484,24 @@ internal fun DetailBookmarks(bookmarks: List<Bookmark>, onOpen: ((Bookmark) -> U
 /**
  * The facts table and the synopsis. One block, focusable on a remote so the D-pad can scroll down
  * to it: without a stop of its own it would sit under the last button, out of reach.
+ *
+ * [large] is a large window's page: the table a size up, with room for the longer labels.
  */
 @Composable
-internal fun DetailFacts(item: MediaItem, facts: MediaFacts, s: Messages, overview: String?, credit: MetaInfo? = null, showSynopsis: Boolean = true) {
+internal fun DetailFacts(
+    item: MediaItem,
+    facts: MediaFacts,
+    s: Messages,
+    overview: String?,
+    credit: MetaInfo? = null,
+    showSynopsis: Boolean = true,
+    large: Boolean = false,
+    /** A long file name may run to more lines, breaking anywhere, rather than be cut at three (a wide page's About block). */
+    wrapName: Boolean = false,
+    /** No badge row sits on this page (the phone's About block), so the file-name note has no tooltip to live in. */
+    noBadges: Boolean = false,
+) {
+    val factStyle = if (large) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodySmall
     val interactions = remember { MutableInteractionSource() }
     val focused by interactions.collectIsFocusVisibleAsState()
     val shape = RoundedCornerShape(Corner.Medium)
@@ -463,39 +528,71 @@ internal fun DetailFacts(item: MediaItem, facts: MediaFacts, s: Messages, overvi
         if (item.durationSec > 0) add(s.detailLength to s.formatter.duration(item.durationSec.toLong()))
         if (item.date > TELEGRAM_LAUNCH) add(s.detailPosted to s.formatter.date(item.date * 1000L))
     }
-    val synopsis = (overview?.takeIf { it.isNotBlank() } ?: item.caption.takeIf { it.isNotBlank() })
+    // At a large font a label word wider than its column ("Resolution" at twice the font) would
+    // break in the middle of the word: then every label stands over its value instead, full width.
+    val labelRoom = with(androidx.compose.ui.platform.LocalDensity.current) { (if (large) FACT_LABEL_LARGE - 12.dp else FACT_LABEL).toPx() }
+    val measurer = androidx.compose.ui.text.rememberTextMeasurer()
+    val labels = lines.map { it.first }
+    // The measurer is keyed too: it carries the font scale, which labelRoom (in pixels) does not.
+    val stacked = remember(labels, factStyle, labelRoom, measurer) {
+        labels.any { label ->
+            label.split(' ').any { it.isNotEmpty() && measurer.measure(it, factStyle, maxLines = 1, softWrap = false).size.width > labelRoom }
+        }
+    }
+    val synopsis = (overview?.takeIf { it.isNotBlank() } ?: com.tmplayer.data.MediaText.overviewOf(item))
         ?.takeIf { showSynopsis }
-    val fromName = facts.videoCodec != null || facts.audio != null || facts.tracks.isNotEmpty()
+    // Some of it read from the file name: the hollow badge's tooltip says so, which a remote cannot
+    // open and a page without badges does not have, so there the note is a closable line.
+    val fromName = (facts.videoCodec != null || facts.audio != null || facts.tracks.isNotEmpty()) &&
+        (noBadges || com.tmplayer.ui.components.deviceForm() == com.tmplayer.data.DeviceForm.Tv)
 
     Column(
         Modifier
             .fillMaxWidth()
             .clip(shape)
-            .then(if (remote) Modifier.focusRing(focused, shape).focusable(interactionSource = interactions) else Modifier)
+            .then(
+                if (remote) {
+                    // Read as one block by a screen reader: every fact and the synopsis in order (WP-90).
+                    Modifier.semantics(mergeDescendants = true) { role = Role.Button }
+                        .focusRing(focused, shape, filled = false).focusable(interactionSource = interactions)
+                } else {
+                    Modifier
+                },
+            )
             .background(if (focused) Tone.surfaceHigh else Color.Transparent)
             .padding(vertical = 8.dp, horizontal = if (remote) 8.dp else 0.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(if (large) 8.dp else 6.dp),
     ) {
-        lines.forEach { (label, value) ->
-            Row(Modifier.fillMaxWidth()) {
-                Text(
-                    label,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Tone.muted,
-                    modifier = Modifier.width(FACT_LABEL),
-                )
-                Text(
-                    value,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Tone.text,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
+        lines.forEach { (label, raw) ->
+            val isName = label == s.detailFileName
+            val value = if (isName) breakableFileName(raw) else raw
+            val maxLines = if (wrapName && isName) FILE_NAME_LINES else 3
+            if (stacked) {
+                Column(Modifier.fillMaxWidth()) {
+                    Text(label, style = factStyle, color = Tone.muted)
+                    Text(value, style = factStyle, color = Tone.text, maxLines = maxLines, overflow = TextOverflow.Ellipsis)
+                }
+            } else {
+                Row(Modifier.fillMaxWidth()) {
+                    Text(
+                        label,
+                        style = factStyle,
+                        color = Tone.muted,
+                        modifier = if (large) Modifier.width(FACT_LABEL_LARGE).padding(end = 12.dp) else Modifier.width(FACT_LABEL),
+                    )
+                    Text(
+                        value,
+                        style = factStyle,
+                        color = Tone.text,
+                        maxLines = maxLines,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
             }
         }
         if (fromName) {
-            Text(s.detailFromNameNote, style = MaterialTheme.typography.labelSmall, color = Tone.muted)
+            com.tmplayer.ui.components.DismissibleNote(com.tmplayer.data.CardIds.NOTE_FROM_NAME, s.detailFromNameNote, style = MaterialTheme.typography.labelSmall)
         }
         if (synopsis != null) {
             Spacer(Modifier.height(4.dp))
@@ -511,7 +608,7 @@ internal fun DetailFacts(item: MediaItem, facts: MediaFacts, s: Messages, overvi
  * way the television's menus are; under a finger or a pointer it is a list line with a ripple.
  */
 @Composable
-private fun DetailActionRow(row: DetailRow, modifier: Modifier = Modifier) {
+fun DetailActionRow(row: DetailRow, modifier: Modifier = Modifier) {
     val interactions = remember { MutableInteractionSource() }
     val focused by interactions.collectIsFocusVisibleAsState()
     val touch = isTouch()
@@ -533,14 +630,15 @@ private fun DetailActionRow(row: DetailRow, modifier: Modifier = Modifier) {
             .clip(shape)
             .background(background)
             .focusRing(focused, shape)
-            .clickable(interactionSource = interactions, indication = if (touch) androidx.compose.foundation.LocalIndication.current else null, onClick = row.onSelect)
+            .clickable(interactionSource = interactions, indication = if (touch) androidx.compose.foundation.LocalIndication.current else null, role = Role.Button, onClick = row.onSelect)
             .padding(horizontal = if (touch) 12.dp else 16.dp, vertical = if (touch) 12.dp else 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(row.icon, contentDescription = null, tint = if (focused) foreground else if (row.destructive) Tone.danger else Tone.muted, modifier = Modifier.size(22.dp))
         Spacer(Modifier.width(16.dp))
         Column(Modifier.weight(1f)) {
-            Text(row.label, style = MaterialTheme.typography.titleMedium, color = foreground, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            // Two lines under a finger: at a large font a long label ("Mark as watched") is read whole.
+            Text(row.label, style = MaterialTheme.typography.titleMedium, color = foreground, maxLines = if (touch) 2 else 1, overflow = TextOverflow.Ellipsis)
             if (row.detail != null) {
                 Text(
                     row.detail,
@@ -554,13 +652,28 @@ private fun DetailActionRow(row: DetailRow, modifier: Modifier = Modifier) {
     }
 }
 
-/** How wide the side pane is on a television and a desktop. */
+/** How wide the side pane is on a television. */
 val DETAIL_PANE_WIDTH = 440.dp
 
 private val DETAIL_POSTER = 84.dp
 private val DETAIL_POSTER_TV = 72.dp
 private val FACT_LABEL = 112.dp
+
+/** Lines a long file name may take in a wide page's About block before it is cut. */
+private const val FILE_NAME_LINES = 6
+
+/** The facts table's labels on a large window's page, where they are set a size up. */
+private val FACT_LABEL_LARGE = 132.dp
 private val JOINERS = Regex("[-_.]+")
+
+/**
+ * A file name with a line break allowed after each dot and underscore (a zero width space), so a
+ * name with no spaces ("Clip.2020.1080p.WEB-DL.x264.mkv") wraps at its own separators instead of
+ * in the middle of "mkv" when it is wider than its column.
+ */
+fun breakableFileName(name: String): String = name.replace(NAME_SEPARATOR) { "${it.value}​" }
+
+private val NAME_SEPARATOR = Regex("[._](?=[\\p{L}\\p{N}])")
 
 /** August 2013, in seconds: a post dated before Telegram existed is a fixture, not a date worth printing. */
 private const val TELEGRAM_LAUNCH = 1_375_000_000

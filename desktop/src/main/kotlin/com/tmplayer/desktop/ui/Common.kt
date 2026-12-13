@@ -1,12 +1,16 @@
 package com.tmplayer.desktop.ui
 
 import androidx.compose.foundation.layout.Arrangement
+import com.tmplayer.data.NameInitial
 import com.tmplayer.ui.theme.trackedFor
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
@@ -15,7 +19,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -30,10 +33,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.border
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.ui.focus.FocusManager
@@ -54,11 +61,18 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.tmplayer.ui.components.EmptyArt
 import com.tmplayer.ui.components.MediaArt
+import com.tmplayer.ui.components.NameArt
+import com.tmplayer.ui.components.NameArtTile
+import com.tmplayer.ui.components.LocalSkeletonLabel
 import com.tmplayer.ui.components.SlowAnswer
+import com.tmplayer.ui.components.liveMessage
+import com.tmplayer.ui.components.rememberSkeletonLabelDue
 import com.tmplayer.ui.components.StateAction
 import com.tmplayer.ui.components.UiState
+import com.tmplayer.ui.components.PressOutlinedButton
 import androidx.compose.material3.SuggestionChip
 import kotlinx.coroutines.delay
 import com.tmplayer.ui.i18n.LocalStrings
@@ -87,10 +101,31 @@ fun <T> StateBox(
     when (state) {
         is UiState.Content -> content(state.value)
         is UiState.Loading -> if (skeleton != null) {
-            Box(Modifier.fillMaxSize()) {
-                skeleton()
+            // From a second on, one line says what loads, a third of the way down (below the first
+            // row); the skeleton itself says it to a screen reader (LocalSkeletonLabel).
+            BoxWithConstraints(Modifier.fillMaxSize()) {
+                val labelTop = maxHeight / 3
+                CompositionLocalProvider(LocalSkeletonLabel provides state.label) { skeleton() }
+                if (rememberSkeletonLabelDue(UiState.Loading::class)) {
+                    Surface(
+                        shape = MaterialTheme.shapes.medium,
+                        color = Tone.surfaceHigh,
+                        tonalElevation = 2.dp,
+                        modifier = Modifier.align(Alignment.TopCenter).padding(top = labelTop, start = 24.dp, end = 24.dp).widthIn(max = 520.dp),
+                    ) {
+                        Text(
+                            state.label,
+                            color = Tone.muted,
+                            style = MaterialTheme.typography.bodyLarge,
+                            textAlign = TextAlign.Center,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp).liveMessage(),
+                        )
+                    }
+                }
                 Column(
-                    Modifier.align(Alignment.BottomCenter).padding(24.dp).widthIn(max = 480.dp),
+                    Modifier.align(Alignment.BottomCenter).padding(start = 24.dp, top = 24.dp, end = 24.dp, bottom = footClearance(24.dp)).widthIn(max = 480.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
@@ -99,30 +134,47 @@ fun <T> StateBox(
                             Text(it, color = Tone.muted, style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center, modifier = Modifier.padding(12.dp))
                         }
                     }
-                    if (onRetry != null) SlowAnswerLine(state, onRetry, slowAfterMs)
+                    if (onRetry != null) SlowAnswerLine(UiState.Loading::class, onRetry, slowAfterMs)
                 }
             }
         } else Centred {
             CircularProgressIndicator()
             Text(state.label, color = Tone.muted)
             state.tip?.let { Text(it, color = Tone.muted, style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center) }
-            if (onRetry != null) SlowAnswerLine(state, onRetry, slowAfterMs)
+            if (onRetry != null) SlowAnswerLine(UiState.Loading::class, onRetry, slowAfterMs)
         }
         is UiState.Empty -> Centred {
             EmptyArt(state.picture, modifier = Modifier.padding(bottom = 4.dp))
             Text(state.message, color = Tone.muted, textAlign = TextAlign.Center)
             val action = state.action
-            if (action != null && onAction != null) OutlinedButton(onClick = { onAction(action) }) { Text(action.label) }
+            if (action != null && onAction != null) PressOutlinedButton(onClick = { onAction(action) }) {
+                action.buttonIcon?.let {
+                    Icon(it, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                }
+                Text(action.label)
+            }
         }
         is UiState.Error -> Centred {
             EmptyArt(TmIcons.Warning, tone = Tone.danger, modifier = Modifier.padding(bottom = 4.dp))
             Text(state.message, textAlign = TextAlign.Center)
-            if (onRetry != null) OutlinedButton(onClick = onRetry) { Text(s.commonTryAgain) }
+            if (onRetry != null) PressOutlinedButton(onClick = onRetry) { Text(s.commonTryAgain) }
             // The logs, for when trying again is not enough: saved and shown, never sent.
             SendLogsActions()
         }
     }
 }
+
+/**
+ * How far something floating at the foot of a page (a selection's bar, a Try again) sits above the
+ * window's bottom edge: clear of the floating bar where the page has one ([LocalBottomChrome],
+ * which [NavFrame] provides as [NavBarClearance] and a chat's grid as [ChatBarClearance]), [gap]
+ * from the edge where it has none (the big screen, a panel). The floating bar is drawn over the
+ * page, so anything left lower is under it and cannot be clicked.
+ */
+@Composable
+@androidx.compose.runtime.ReadOnlyComposable
+internal fun footClearance(gap: Dp = 16.dp): Dp = maxOf(gap, com.tmplayer.ui.components.LocalBottomChrome.current)
 
 /** Nothing until the wait for [key] passes [afterMs], then the line and a Retry button. */
 @Composable
@@ -135,7 +187,7 @@ internal fun SlowAnswerLine(key: Any, onRetry: () -> Unit, afterMs: Long = SlowA
     if (!slow) return
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(SlowAnswer.MESSAGE)
-        OutlinedButton(onClick = onRetry) { Text(SlowAnswer.RETRY) }
+        PressOutlinedButton(onClick = onRetry) { Text(SlowAnswer.RETRY) }
     }
 }
 
@@ -181,7 +233,7 @@ fun EmptyNote(
     Centred {
         EmptyArt(icon, modifier = Modifier.padding(bottom = 4.dp))
         Text(text, color = Tone.muted, textAlign = TextAlign.Center)
-        if (actionLabel != null && onAction != null) OutlinedButton(onClick = onAction) { Text(actionLabel) }
+        if (actionLabel != null && onAction != null) PressOutlinedButton(onClick = onAction) { Text(actionLabel) }
     }
 }
 
@@ -230,9 +282,10 @@ fun SearchField(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(TmIcons.Search, contentDescription = null, tint = Tone.muted, modifier = Modifier.size(18.dp))
+        val held = com.tmplayer.ui.components.rememberHeldText(query)
         BasicTextField(
-            value = query,
-            onValueChange = onQuery,
+            value = held.value,
+            onValueChange = { held.edit(it, onQuery) },
             singleLine = true,
             textStyle = MaterialTheme.typography.bodyMedium.copy(color = Tone.text),
             cursorBrush = SolidColor(Tone.accent),
@@ -262,15 +315,7 @@ fun SearchField(
         Box(Modifier.size(32.dp), contentAlignment = Alignment.Center) {
             if (query.isNotEmpty()) {
                 BarTooltip(s.browseClearSearch, null, below = true) {
-                    Box(
-                        Modifier
-                            .size(28.dp)
-                            .clip(CircleShape)
-                            .clickable(role = Role.Button, onClickLabel = s.browseClearSearch) { onQuery("") },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(TmIcons.Close, contentDescription = s.browseClearSearch, tint = Tone.muted, modifier = Modifier.size(16.dp))
-                    }
+                    com.tmplayer.ui.components.ClearButton(s.browseClearSearch, onClick = { onQuery("") }, target = 32.dp, disc = 22.dp)
                 }
             }
         }
@@ -293,6 +338,14 @@ fun pageMargin(): Dp {
     val wide = with(LocalDensity.current) { window.width.toDp() } > WIDE_WINDOW
     return if (wide) 32.dp else 24.dp
 }
+
+/**
+ * How far a title page's words sit in from the window's sides: a video's page and a show's,
+ * which fill the window with no side bar beside them. Twice [pageMargin], so they widen at the
+ * same window width as every other page and the two title pages start on one line.
+ */
+@Composable
+fun titlePageMargin(): Dp = pageMargin() * 2
 
 /** The window width past which [pageMargin] widens. */
 private val WIDE_WINDOW = 1440.dp
@@ -340,8 +393,10 @@ fun PageHeader(
         ) {
             val heading: @Composable (Modifier) -> Unit = { headingModifier ->
                 Column(headingModifier) {
+                    // The page's name is a heading to a screen reader, which jumps by headings (WP-50).
                     Text(
                         title,
+                        modifier = Modifier.semantics { heading() },
                         style = MaterialTheme.typography.displaySmall.trackedFor(title),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -355,7 +410,8 @@ fun PageHeader(
             }
             val end: @Composable () -> Unit = {
                 actions()
-                if (chrome != null) {
+                // The big-screen mode keeps them on its bar at the top (TvTopBar).
+                if (chrome != null && !BigScreen.on) {
                     if (inSight) RegisterWindowControls()
                     WindowControls()
                 }
@@ -395,7 +451,8 @@ fun ConfirmDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            // Scrolls, so a long question in a small window or at a large interface size keeps its buttons in reach.
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(message)
                 if (detail != null) Text(detail, color = Tone.muted, style = MaterialTheme.typography.bodySmall)
                 extra?.invoke()
@@ -410,13 +467,22 @@ fun ConfirmDialog(
             TextButton(onClick = onDismiss, modifier = Modifier.focusRequester(cancelFocus)) { Text(cancelLabel ?: s.commonCancel) }
         },
     )
-    LaunchedEffect(Unit) { runCatching { (if (focusConfirm) confirmFocus else cancelFocus).requestFocus() } }
+    LaunchedEffect(Unit) { val _ = runCatching { (if (focusConfirm) confirmFocus else cancelFocus).requestFocus() } }
 }
 
-/** A chat's picture, or its first letter on the surface colour while there is none. */
+/** A chat's picture, or its first letter on the chat's own colour while there is none (HX30 a). */
 @Composable
 fun ChatAvatar(miniThumbnail: ByteArray?, photoFileId: Int, title: String, size: Dp) {
     MediaArt(miniThumbnail, photoFileId, Modifier.size(size).clip(CircleShape)) {
-        Text(title.take(1).uppercase(), style = MaterialTheme.typography.titleMedium, color = Tone.muted)
+        NameArtTile(title) {
+            val letter = NameInitial.of(title) ?: return@NameArtTile
+            // One glyph only: scaled off the circle's size, or a 104dp avatar (ChatInfoPanel) was
+            // left with the same small letter as a 34dp one (user, 2026-11-01).
+            Text(
+                letter,
+                style = MaterialTheme.typography.titleMedium.copy(fontSize = (size.value * 0.4f).coerceIn(11f, 40f).sp),
+                color = NameArt.onLetter,
+            )
+        }
     }
 }

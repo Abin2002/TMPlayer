@@ -15,38 +15,6 @@ import dev.g000sha256.tdl.dto.ReportSponsoredResultOptionRequired
 import dev.g000sha256.tdl.dto.ReportSponsoredResultPremiumRequired
 import dev.g000sha256.tdl.dto.SponsoredMessage
 
-/** A Telegram-provided sponsored message, reduced to what the media list can present. */
-data class SponsoredItem(
-    val messageId: Long,
-    val label: String,
-    val title: String,
-    val text: String,
-    val buttonText: String,
-    val sponsorInfo: String,
-    val additionalInfo: String,
-    val sponsorUrl: String,
-    val canBeReported: Boolean,
-    val miniThumbnail: ByteArray?,
-    val thumbnailFileId: Int,
-)
-
-data class SponsoredBatch(
-    val messages: List<SponsoredItem>,
-    val messagesBetween: Int,
-)
-
-data class SponsoredReportOption(val id: ByteArray, val text: String)
-
-sealed interface SponsoredReportOutcome {
-    data class Options(val title: String, val options: List<SponsoredReportOption>) :
-        SponsoredReportOutcome
-
-    data object Reported : SponsoredReportOutcome
-    data object AdsHidden : SponsoredReportOutcome
-    data object PremiumRequired : SponsoredReportOutcome
-    data object Unavailable : SponsoredReportOutcome
-}
-
 /**
  * The only app boundary allowed to perform Telegram sponsored-message operations.
  *
@@ -172,3 +140,14 @@ sealed interface MediaFeedEntry<out T> {
 
 fun isSponsoredTextFullyVisible(top: Float, bottom: Float, viewportHeight: Float): Boolean =
     viewportHeight > 0f && top >= 0f && bottom <= viewportHeight && bottom >= top
+
+/**
+ * [isSponsoredTextFullyVisible] for a block as Compose measures it. [top] and [bottom] are where the
+ * whole block is in the window (its position plus its size, not clipped); [shownTop] and [shownBottom]
+ * are what is left of it after the window and any scrolling parent clip it (`boundsInWindow`, which is
+ * an EMPTY rect for a block scrolled out, so it alone would read as "inside"). Shown only when the block
+ * is inside the viewport and none of it is clipped away: Telegram's terms allow the viewed signal for a
+ * shown message only.
+ */
+fun isSponsoredBlockShown(top: Float, bottom: Float, shownTop: Float, shownBottom: Float, viewportHeight: Float): Boolean =
+    bottom > top && isSponsoredTextFullyVisible(top, bottom, viewportHeight) && shownBottom - shownTop >= bottom - top - 1f

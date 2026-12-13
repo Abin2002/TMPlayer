@@ -1,5 +1,7 @@
 package com.tmplayer.ui.browse
 
+import com.tmplayer.data.AddedChats
+import com.tmplayer.data.AddedChoice
 import com.tmplayer.data.AllChatsCursor
 import com.tmplayer.data.AllChatsPage
 import com.tmplayer.data.ChatGate
@@ -29,6 +31,8 @@ class GlobalSearchViewModelTest {
 
     @Before fun setUp() {
         Dispatchers.setMain(dispatcher)
+        // Process wide, and another test class may have left a choice of chats behind.
+        AddedChats.set(AddedChoice())
         ChatGate.set(null)
     }
 
@@ -64,19 +68,78 @@ class GlobalSearchViewModelTest {
 
     @Test
     fun `typing settles before Telegram is asked, and only the last query goes`() = runTest(dispatcher) {
-        val model = GlobalSearchViewModel(source, known = { emptyList() }, settleMs = 100)
+        val model = GlobalSearchViewModel(source, known = { emptyList() }, work = dispatcher, settleMs = 100)
         model.type("ha")
         model.type("harb")
         model.type("harbour")
-        assertTrue(model.state.value.searching)
-        advanceUntilIdle()
-        assertEquals("harbour", asked.first().first)
+        // Waiting for the typing to rest is not searching yet: no spinner, no "Nothing found".
         assertFalse(model.state.value.searching)
+        assertTrue(model.state.value.settling)
+        assertTrue(model.state.value.hiddenBy.isEmpty())
+        advanceUntilIdle()
+        // One query asked (its later pages included), never one per letter.
+        assertEquals(listOf("harbour"), asked.map { it.first }.distinct())
+        assertFalse(model.state.value.searching)
+        assertFalse(model.state.value.settling)
+    }
+
+    @Test
+    fun `the same words are never asked twice`() = runTest(dispatcher) {
+        val model = GlobalSearchViewModel(source, known = { emptyList() }, work = dispatcher, settleMs = 100)
+        model.type("harbour")
+        advanceUntilIdle()
+        val before = asked.size
+        // Typed again with a space, submitted with the search key, and a quality added to it.
+        model.type("harbour ")
+        model.submit("harbour")
+        model.type("harbour 4k")
+        advanceUntilIdle()
+        assertEquals(before, asked.size)
+        assertEquals(listOf(3L), model.state.value.shown.map { it.lead.messageId })
+    }
+
+    @Test
+    fun `the search key skips the wait, clearing drops what was waiting`() = runTest(dispatcher) {
+        val model = GlobalSearchViewModel(source, known = { emptyList() }, work = dispatcher, settleMs = 10_000)
+        model.type("harbour")
+        model.submit("harbour")
+        assertTrue(model.state.value.searching)
+        dispatcher.scheduler.runCurrent()
+        assertEquals("harbour", asked.first().first)
+        advanceUntilIdle()
+        val before = asked.size
+        model.type("harbour wind")
+        model.type("")
+        advanceUntilIdle()
+        assertEquals(before, asked.size)
+        assertTrue(model.state.value.groups.isEmpty())
+        assertFalse(model.state.value.busy)
+    }
+
+    @Test
+    fun `one letter is not sent to Telegram`() = runTest(dispatcher) {
+        val model = GlobalSearchViewModel(source, known = { emptyList() }, work = dispatcher, settleMs = 100)
+        model.type("h")
+        advanceUntilIdle()
+        assertTrue(asked.isEmpty())
+    }
+
+    @Test
+    fun `what was listed and still matches stays up until the new answer`() = runTest(dispatcher) {
+        val model = GlobalSearchViewModel(source, known = { emptyList() }, work = dispatcher, settleMs = 100)
+        model.type("harbour")
+        advanceUntilIdle()
+        model.type("harbour wind")
+        // Still settling: the Wind card answers the new words and stays up, so the list never
+        // flashes empty between one letter and the next.
+        assertTrue(3L in model.state.value.groups.map { it.lead.messageId })
+        advanceUntilIdle()
+        assertFalse(model.state.value.busy)
     }
 
     @Test
     fun `a thin first answer keeps asking, three pages at most`() = runTest(dispatcher) {
-        val model = GlobalSearchViewModel(source, known = { emptyList() }, settleMs = 0)
+        val model = GlobalSearchViewModel(source, known = { emptyList() }, work = dispatcher, settleMs = 0)
         model.type("harbour")
         advanceUntilIdle()
         assertEquals(3, asked.size)
@@ -87,14 +150,47 @@ class GlobalSearchViewModelTest {
     @Test
     fun `what the app already knows shows before Telegram answers`() = runTest(dispatcher) {
         val local = video(40, "Harbour_Notes_2024.mkv")
-        val model = GlobalSearchViewModel(source, known = { listOf(local) }, settleMs = 1_000)
+        val model = GlobalSearchViewModel(source, known = { listOf(local) }, work = dispatcher, settleMs = 1_000)
         model.type("harbour notes")
+        // Worked out off the main thread, but before the settle is over.
+        dispatcher.scheduler.runCurrent()
+        assertTrue(model.state.value.settling)
         assertEquals(listOf(40L), model.state.value.groups.map { it.lead.messageId })
+    }
+
+    /**
+     * HX98 (2026-12-03): "harbour notes" found the small captioned copy, and the large file named
+     * as a release (one word to Telegram) answers only "harbour.notes". The release spellings were
+     * asked only when the first answer was empty, so the big file never showed.
+     */
+    @Test
+    fun `the release spellings are asked beside a first answer, so the big release-named file shows`() = runTest(dispatcher) {
+        val small = video(10, "Harbour Notes 720p.mp4").copy(sizeBytes = 300L * 1024 * 1024)
+        val big = video(11, "Harbour.Notes.2023.2160p.mkv").copy(sizeBytes = 9L * 1024 * 1024 * 1024)
+        val spelledSource = VideoSearchSource { query, cursor, filters ->
+            asked += query to filters
+            when {
+                cursor.videoOffset == "w2" -> AllChatsPage(emptyList(), done)
+                query == "harbour notes" -> AllChatsPage(listOf(small), AllChatsCursor(videoOffset = "w2", documentDone = true))
+                query == "harbour.notes" -> AllChatsPage(listOf(big), done)
+                query == "harbour_notes" -> throw IllegalStateException("spelling failed")
+                else -> AllChatsPage(emptyList(), done)
+            }
+        }
+        val model = GlobalSearchViewModel(spelledSource, known = { emptyList() }, work = dispatcher, settleMs = 0)
+        model.type("harbour notes")
+        advanceUntilIdle()
+        val shown = model.state.value.shown.flatMap { g -> g.copies.map { it.messageId } }.toSet()
+        assertTrue("the big file shows: $shown", 11L in shown)
+        assertTrue("the small copy stays: $shown", 10L in shown)
+        // A failed spelling is not the search failing, and the next pages are the words' own.
+        assertEquals(null, model.state.value.error)
+        assertEquals(listOf("harbour notes", "harbour_notes", "harbour.notes", "harbour notes"), asked.map { it.first })
     }
 
     @Test
     fun `a quality or a sort never asks again, a chat type does`() = runTest(dispatcher) {
-        val model = GlobalSearchViewModel(source, known = { emptyList() }, settleMs = 0)
+        val model = GlobalSearchViewModel(source, known = { emptyList() }, work = dispatcher, settleMs = 0)
         model.type("harbour")
         advanceUntilIdle()
         val before = asked.size
@@ -112,7 +208,7 @@ class GlobalSearchViewModelTest {
     @Test
     fun `a search that sat with results is remembered, one typed through is not`() = runTest(dispatcher) {
         val remembered = mutableListOf<String>()
-        val model = GlobalSearchViewModel(source, onSearched = { remembered += it }, known = { emptyList() }, settleMs = 0, rememberMs = 2_000)
+        val model = GlobalSearchViewModel(source, onSearched = { remembered += it }, known = { emptyList() }, work = dispatcher, settleMs = 0, rememberMs = 2_000)
         model.type("harbour")
         advanceUntilIdle()
         assertEquals(listOf("harbour"), remembered)
@@ -128,7 +224,7 @@ class GlobalSearchViewModelTest {
             if (!online) throw VideoSearchSource.Offline()
             source.page(query, cursor, filters)
         }
-        val model = GlobalSearchViewModel(flaky, known = { listOf(video(50, "Harbour.Days.2018.mkv")) }, settleMs = 0)
+        val model = GlobalSearchViewModel(flaky, known = { listOf(video(50, "Harbour.Days.2018.mkv")) }, work = dispatcher, settleMs = 0)
         model.type("harbour")
         advanceUntilIdle()
         assertTrue(model.state.value.offline)
@@ -148,7 +244,7 @@ class GlobalSearchViewModelTest {
             if (calls == 1) throw IllegalStateException("FLOOD_WAIT_3")
             source.page(query, cursor, filters)
         }
-        val model = GlobalSearchViewModel(waiting, known = { emptyList() }, settleMs = 0)
+        val model = GlobalSearchViewModel(waiting, known = { emptyList() }, work = dispatcher, settleMs = 0)
         model.type("harbour")
         dispatcher.scheduler.advanceTimeBy(500)
         dispatcher.scheduler.runCurrent()
@@ -164,11 +260,96 @@ class GlobalSearchViewModelTest {
             override suspend fun page(query: String, cursor: AllChatsCursor, filters: SearchFilters) = source.page(query, cursor, filters)
             override suspend fun stillThere(item: MediaItem): Boolean = item.messageId != 1L
         }
-        val model = GlobalSearchViewModel(gone, known = { emptyList() }, settleMs = 0)
+        val model = GlobalSearchViewModel(gone, known = { emptyList() }, work = dispatcher, settleMs = 0)
         model.type("harbour")
         advanceUntilIdle()
         val first = model.state.value.groups.first().lead
         assertFalse(model.check(first))
         assertFalse(model.state.value.groups.any { g -> g.copies.any { it.messageId == 1L } })
+    }
+    private fun withLookup(answer: suspend (MediaItem) -> com.tmplayer.data.MessageLookup?) = object : VideoSearchSource {
+        override suspend fun page(query: String, cursor: AllChatsCursor, filters: SearchFilters) = source.page(query, cursor, filters)
+        override suspend fun lookup(item: MediaItem) = answer(item)
+    }
+
+    @Test
+    fun `an unreachable lookup opens the page and keeps the card`() = runTest(dispatcher) {
+        val model = GlobalSearchViewModel(
+            withLookup { com.tmplayer.data.MessageLookup.Unreachable },
+            known = { emptyList() }, work = dispatcher, settleMs = 0,
+        )
+        model.type("harbour")
+        advanceUntilIdle()
+        val before = model.state.value.groups.size
+        assertTrue(before > 0)
+        assertTrue(model.check(model.state.value.groups.first().lead))
+        assertEquals(before, model.state.value.groups.size)
+    }
+
+    @Test
+    fun `a gone lookup still removes the card and a found one keeps it`() = runTest(dispatcher) {
+        val model = GlobalSearchViewModel(
+            withLookup { item ->
+                if (item.messageId == 1L) com.tmplayer.data.MessageLookup.Gone(com.tmplayer.data.GoneReason.Deleted)
+                else com.tmplayer.data.MessageLookup.Found(item)
+            },
+            known = { emptyList() }, work = dispatcher, settleMs = 0,
+        )
+        model.type("harbour")
+        advanceUntilIdle()
+        val groups = model.state.value.groups
+        val first = groups.first { g -> g.copies.any { it.messageId == 1L } }.lead
+        val other = groups.first { g -> g.copies.none { it.messageId == 1L } }.lead
+        assertTrue(model.check(other))
+        assertFalse(model.check(first))
+        assertFalse(model.state.value.groups.any { g -> g.copies.any { it.messageId == 1L } })
+    }
+
+    @Test
+    fun `a lookup that does not answer in time opens the page after the bound`() = runTest(dispatcher) {
+        val model = GlobalSearchViewModel(
+            withLookup { kotlinx.coroutines.awaitCancellation() },
+            known = { emptyList() }, work = dispatcher, settleMs = 0,
+        )
+        model.type("harbour")
+        advanceUntilIdle()
+        val before = model.state.value.groups.size
+        assertTrue(model.check(model.state.value.groups.first().lead))
+        assertEquals(before, model.state.value.groups.size)
+        assertTrue(testScheduler.currentTime >= VideoSearchSource.CHECK_MS)
+    }
+    @Test
+    fun `a page that fails to load says so, is not asked again by scrolling, and Try again asks once more`() = runTest(dispatcher) {
+        var failSecond = true
+        var calls = 0
+        val twoPages = VideoSearchSource { query, cursor, _ ->
+            calls++
+            when {
+                cursor.videoOffset.isEmpty() ->
+                    AllChatsPage((1L..14L).map { video(it, "Harbour.Part.$it.2019.1080p.mkv") }, AllChatsCursor(videoOffset = "2", documentDone = true))
+                failSecond -> throw java.io.IOException("down")
+                else -> AllChatsPage(listOf(video(50, "Harbour.End.2021.1080p.mkv")), done)
+            }
+        }
+        val model = GlobalSearchViewModel(twoPages, known = { emptyList() }, work = dispatcher, settleMs = 0)
+        model.type("harbour")
+        advanceUntilIdle()
+        assertFalse(model.state.value.moreFailed)
+        model.loadMore()
+        advanceUntilIdle()
+        assertTrue(model.state.value.moreFailed)
+        assertFalse(model.state.value.loadingMore)
+        assertEquals(14, model.state.value.groups.size)
+        // Scrolling to the end again does not loop on a dead line.
+        val asked = calls
+        model.loadMore()
+        advanceUntilIdle()
+        assertEquals(asked, calls)
+        failSecond = false
+        model.retryMore()
+        advanceUntilIdle()
+        assertFalse(model.state.value.moreFailed)
+        assertEquals(15, model.state.value.groups.size)
+        assertTrue(model.state.value.endReached)
     }
 }

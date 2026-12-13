@@ -1,11 +1,18 @@
 package com.tmplayer.ui.components
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import com.tmplayer.ui.theme.collectIsFocusVisibleAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import com.tmplayer.ui.theme.focusRing
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -38,6 +45,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.tmplayer.data.FormatFacts
 import com.tmplayer.ui.theme.Corner
 import com.tmplayer.ui.theme.LocalDarkTheme
 import com.tmplayer.ui.theme.Tone
@@ -60,18 +68,34 @@ fun ChoiceRow(
     selected: Boolean? = null,
     icon: ImageVector? = null,
     enabled: Boolean = true,
+    /** Format pills under the words (a sound track's Atmos, 5.1): text only, not a stop of their own. */
+    tags: List<FormatFacts.Tag> = emptyList(),
+    /** The service this line is about: its [ServiceBadge] takes the [icon]'s place. */
+    service: Service? = null,
     onClick: () -> Unit,
 ) {
     val shape = RoundedCornerShape(Corner.Medium)
+    // A new choice taken is one tick; the one already chosen pressed again is not news.
+    val tick = rememberStepTick()
+    val interactions = remember { MutableInteractionSource() }
+    val focused by interactions.collectIsFocusVisibleAsState()
     val target = if (selected != null) {
-        Modifier.selectable(selected = selected, enabled = enabled, role = Role.RadioButton, onClick = onClick)
+        Modifier.selectable(
+            selected = selected,
+            interactionSource = interactions,
+            indication = LocalIndication.current,
+            enabled = enabled,
+            role = Role.RadioButton,
+            onClick = { if (!selected) tick(); onClick() },
+        )
     } else {
-        Modifier.clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+        Modifier.clickable(interactionSource = interactions, indication = LocalIndication.current, enabled = enabled, role = Role.Button, onClick = onClick)
     }
     Row(
         modifier
-            .heightIn(min = if (detail == null) 56.dp else 72.dp)
+            .heightIn(min = if (detail == null && tags.isEmpty()) 56.dp else 72.dp)
             .clip(shape)
+            .focusRing(focused, shape, filled = false)
             .then(target)
             .padding(horizontal = LocalChoiceInset.current, vertical = 2.dp)
             .alpha(if (enabled) 1f else DISABLED_ALPHA),
@@ -81,13 +105,20 @@ fun ChoiceRow(
             selected != null -> RadioButton(selected = selected, onClick = null, enabled = enabled)
             // The radio's own 24 dp, so an action's words line up with the choices' above it.
             else -> Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
-                if (icon != null) Icon(icon, contentDescription = null, tint = Tone.muted, modifier = Modifier.size(22.dp))
+                if (service != null) {
+                    ServiceBadge(service, size = ServiceBadgeSize.Line)
+                } else if (icon != null) {
+                    Icon(icon, contentDescription = null, tint = Tone.muted, modifier = Modifier.size(22.dp))
+                }
             }
         }
         Spacer(Modifier.width(16.dp))
         Column {
-            Text(title, style = MaterialTheme.typography.bodyLarge, color = Tone.text)
-            if (detail != null) Text(detail, style = MaterialTheme.typography.bodySmall, color = Tone.muted)
+            // The words take the rest of the row rather than their own measured width: laid out at exactly that width
+            // (rounded), a line of Chinese or Japanese on macOS's fonts counts as not fitting and reads as cut.
+            Text(title, style = MaterialTheme.typography.bodyLarge, color = Tone.text, modifier = Modifier.fillMaxWidth())
+            if (detail != null) Text(detail, style = MaterialTheme.typography.bodySmall, color = Tone.muted, modifier = Modifier.fillMaxWidth())
+            if (tags.isNotEmpty()) FormatBadgeRow(tags, Modifier.padding(top = 4.dp, bottom = 4.dp))
         }
     }
 }
@@ -118,7 +149,15 @@ fun SettingIconChip(
     modifier: Modifier = Modifier,
     tint: Color = Tone.accent,
     inverted: Boolean = false,
+    /** The service the row is about: its [ServiceBadge] fills the chip's place and the icon is unused. */
+    service: Service? = null,
 ) {
+    if (service != null) {
+        Box(modifier.size(SettingIconChipSize), contentAlignment = Alignment.Center) {
+            ServiceBadge(service, size = ServiceBadgeSize.Row)
+        }
+        return
+    }
     val chip = if (inverted) Tone.onFocusFill else tint.copy(alpha = ICON_CHIP_ALPHA)
     val glyph = if (inverted) Tone.focusFill else tint
     Box(
@@ -181,9 +220,11 @@ fun Modifier.groupedCard(place: GroupPlace, dividerStart: Dp = SettingsDividerSt
     val line = Tone.outline
     val hairline = !LocalDarkTheme.current
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    // Only a rounded end clips its row: a clip is a layer, and a long list of square middle rows
+    // made one each per row a TV (API 28) records through a View on every scroll (HX76).
     return this
-        .clip(shape)
-        .background(fill)
+        .then(if (place.first || place.last) Modifier.clip(shape) else Modifier)
+        .background(fill, shape)
         .drawWithContent {
             drawContent()
             val stroke = 1.dp.toPx()

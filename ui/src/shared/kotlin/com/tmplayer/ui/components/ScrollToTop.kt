@@ -65,6 +65,7 @@ fun BoxScope.ScrollToTop(state: LazyGridState, modifier: Modifier = Modifier, bo
         glide = { state.animateScrollToItem(it) },
         modifier = modifier,
         bottom = bottom,
+        owner = state,
     )
 }
 
@@ -80,7 +81,8 @@ fun BoxScope.ScrollToTop(state: LazyGridState, modifier: Modifier = Modifier, bo
  *
  * Touch and pointer only: a remote has no fling to undo and steps back up a row at a time, and a
  * floating button would be one more place for its focus to land, so on the television this draws
- * nothing. [bottom] is the room under it above the navigation bar. Only as much of the bar as the
+ * nothing: the television's way to the top is the Back key and the Page and Channel keys (see
+ * [BackToTop] and [pageKeys]). [bottom] is the room under it above the navigation bar. Only as much of the bar as the
  * list actually reaches down over is added, so a list that a Scaffold has already lifted clear of
  * the bar does not get the bar's height twice.
  */
@@ -94,6 +96,7 @@ fun BoxScope.ScrollToTop(state: LazyListState, modifier: Modifier = Modifier, bo
         glide = { state.animateScrollToItem(it) },
         modifier = modifier,
         bottom = bottom,
+        owner = state,
     )
 }
 
@@ -106,6 +109,7 @@ private fun BoxScope.ScrollToTop(
     glide: suspend (Int) -> Unit,
     modifier: Modifier,
     bottom: Dp,
+    owner: Any,
 ) {
     if (!isTouch()) return
     val s = LocalStrings.current
@@ -175,7 +179,8 @@ private fun BoxScope.ScrollToTop(
     }
 
     AnimatedVisibility(
-        visible = shown,
+        // Not while the list's fast scroller is being dragged: a drag up is not a call for the top.
+        visible = shown && !FastScrollHeld.isHeld(owner),
         modifier = modifier
             .align(Alignment.BottomCenter)
             .padding(bottom = lift + bottom),
@@ -190,7 +195,7 @@ private fun BoxScope.ScrollToTop(
             Box(
                 Modifier
                     .padding(4.dp)
-                    .shadow(6.dp, CircleShape)
+                    .shadow(com.tmplayer.ui.theme.Floating.Shadow, CircleShape)
                     .clip(CircleShape)
                     .background(FloatingTone.menu)
                     .border(floatingBorder(), CircleShape)

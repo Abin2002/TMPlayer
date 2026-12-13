@@ -9,16 +9,21 @@ import androidx.compose.animation.core.keyframes
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -30,6 +35,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -62,14 +68,29 @@ fun <T> StateScaffold(
     loading: (@Composable () -> Unit)? = null,
     /** What the button under an empty state does; see [StateAction]. */
     onAction: ((StateAction) -> Unit)? = null,
+    /**
+     * Whether an empty or failed state puts the remote on its button. Off while the viewer is
+     * typing into a search over the listing: the answer to each pause in the typing would take the
+     * field's focus, and the keyboard with it.
+     */
+    takeFocus: Boolean = true,
     content: @Composable (T) -> Unit,
 ) {
     when (state) {
         is UiState.Loading -> if (loading != null) {
             // The skeleton keeps its shape; the slow line floats over its lower half, where the
-            // remote can reach it without the outline of the listing jumping about.
-            Box(Modifier.fillMaxSize()) {
-                loading()
+            // remote can reach it without the outline of the listing jumping about. From a second
+            // on, one line says what loads, a third of the way down: below the first row, so no
+            // row is hidden, and on a television, where the skeleton stands still, it is what
+            // tells a stalled page from one that is on its way.
+            BoxWithConstraints(Modifier.fillMaxSize()) {
+                val labelTop = maxHeight / 3
+                androidx.compose.runtime.CompositionLocalProvider(LocalSkeletonLabel provides state.label) { loading() }
+                // Keyed on the kind of wait, not on its label: a label that counts ("Looked through 120 posts
+                // so far", WP-94) must not hide itself again, nor restart the slow answer timer, at each change.
+                if (rememberSkeletonLabelDue(UiState.Loading::class)) {
+                    SkeletonLabel(state.label, Modifier.align(Alignment.TopCenter).padding(top = labelTop))
+                }
                 Column(
                     Modifier
                         .align(Alignment.BottomCenter)
@@ -78,18 +99,20 @@ fun <T> StateScaffold(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     state.tip?.let { TipCard(it) }
-                    SlowAnswerNotice(key = state, onRetry = onRetry, card = true)
+                    SlowAnswerNotice(key = UiState.Loading::class, onRetry = onRetry, card = true)
                 }
             }
         } else {
-            BigLoader(state.label, tip = state.tip, slowKey = state, onRetry = onRetry)
+            BigLoader(state.label, tip = state.tip, slowKey = UiState.Loading::class, onRetry = onRetry)
         }
-        is UiState.Error -> BigError(state.message, onRetry)
+        is UiState.Error -> BigError(state.message, onRetry, takeFocus = takeFocus)
         is UiState.Empty -> BigEmpty(
             state.message,
             icon = state.picture,
             actionLabel = state.action?.label,
+            actionIcon = state.action?.buttonIcon,
             onAction = state.action?.let { action -> onAction?.let { { it(action) } } },
+            takeFocus = takeFocus,
         )
         is UiState.Content -> content(state.value)
     }
@@ -111,10 +134,7 @@ fun BigLoader(
 ) {
     val muted = Tone.muted
     val touch = isTouch()
-    Box(
-        Modifier.fillMaxSize().padding(horizontal = if (touch) PhonePad.Side else 72.dp),
-        contentAlignment = Alignment.Center,
-    ) {
+    StatePage(touch) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(20.dp),
@@ -139,6 +159,54 @@ fun BigLoader(
             }
             if (slowKey != null) SlowAnswerNotice(key = slowKey, onRetry = onRetry)
         }
+    }
+}
+
+/**
+ * Where a loader, an empty page or a failure stands: centred in the page. On a phone, where the
+ * page has a height, it scrolls once large text makes it taller than the page, and keeps clear of
+ * the floating bar ([LocalBottomChrome]), so its last line and its button can always be reached
+ * (an iPhone 14 with large text, 2026-11-15). In a list row (Downloads), which gives no height to
+ * scroll in, it takes the height the row hands it, as before; a television keeps its own layout.
+ */
+@Composable
+private fun StatePage(touch: Boolean, content: @Composable () -> Unit) {
+    BoxWithConstraints(Modifier.fillMaxSize(), propagateMinConstraints = true) {
+        val page = touch && constraints.hasBoundedHeight
+        val scroll = if (page) {
+            Modifier.verticalScroll(rememberScrollState()).padding(bottom = LocalBottomChrome.current)
+        } else {
+            Modifier
+        }
+        Box(
+            Modifier.fillMaxSize().then(scroll).padding(horizontal = if (touch) PhonePad.Side else 72.dp),
+            contentAlignment = Alignment.Center,
+        ) { content() }
+    }
+}
+
+/**
+ * What a skeleton stands for, as one muted line on the raised surface the slow notice uses, spoken
+ * once as it appears ([liveMessage]). Takes no focus.
+ */
+@Composable
+fun SkeletonLabel(label: String, modifier: Modifier = Modifier) {
+    Box(
+        modifier
+            .padding(horizontal = 24.dp)
+            .widthIn(max = 520.dp)
+            .floatingSurface()
+            .padding(horizontal = 20.dp, vertical = 10.dp),
+    ) {
+        Text(
+            label,
+            style = MaterialTheme.typography.bodyLarge,
+            color = Tone.muted,
+            textAlign = TextAlign.Center,
+            maxLines = 2,
+            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+            modifier = Modifier.liveMessage(),
+        )
     }
 }
 
@@ -194,6 +262,8 @@ fun SlowAnswerNotice(
                 SlowAnswer.MESSAGE,
                 style = MaterialTheme.typography.bodyLarge,
                 color = Tone.text,
+                // Shrinks first, so a long line (a big font, a longer language) never pushes Retry off the card.
+                modifier = Modifier.weight(1f, fill = false),
             )
             TmButton(onClick = onRetry, modifier = Modifier.focusRequester(focus)) {
                 Icon(TmIcons.Refresh, contentDescription = null, modifier = Modifier.size(20.dp))
@@ -208,7 +278,7 @@ fun SlowAnswerNotice(
         Box(modifier) { body() }
     }
     // The remote needs somewhere to land, as it does on the error state.
-    if (!touch) LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+    if (!touch) LaunchedEffect(Unit) { val _ = runCatching { focus.requestFocus() } }
 }
 
 /**
@@ -232,6 +302,21 @@ fun Spinner(size: Dp = 56.dp, color: Color = Color.Unspecified, strokeWidth: Dp 
             strokeWidth = strokeWidth,
             modifier = Modifier.size(size),
         )
+        return
+    }
+
+    // Reduce motion: the arc stands still, three quarters round, and the label under it carries
+    // the state. No infinite transition, so nothing repaints while the page waits.
+    if (rememberLessMotion()) {
+        Canvas(Modifier.size(size).progressSemantics()) {
+            drawArc(
+                color = color,
+                startAngle = STILL_START,
+                sweepAngle = STILL_SWEEP,
+                useCenter = false,
+                style = Stroke(width = strokeWidth.toPx(), cap = StrokeCap.Round),
+            )
+        }
         return
     }
 
@@ -268,7 +353,7 @@ fun Spinner(size: Dp = 56.dp, color: Color = Color.Unspecified, strokeWidth: Dp 
         label = "tail",
     )
 
-    Canvas(Modifier.size(size)) {
+    Canvas(Modifier.size(size).progressSemantics()) {
         val start = rotation + tail * MAX_SWEEP
         val sweep = (head - tail) * MAX_SWEEP
         drawArc(
@@ -286,6 +371,10 @@ private const val SWEEP_MS = 1_332
 private const val MAX_SWEEP = 300f
 private const val MIN_SWEEP = 12f
 
+/** The still arc under Reduce motion: from twelve o'clock, 270 degrees round. */
+private const val STILL_START = -90f
+private const val STILL_SWEEP = 270f
+
 /**
  * A calm, final statement. No Retry button, because there is nothing to retry.
  *
@@ -298,16 +387,33 @@ private const val MIN_SWEEP = 12f
 fun BigEmpty(
     message: String,
     icon: ImageVector = TmIcons.Search,
-    /** The one button worth offering, such as "Show them" when the size limits emptied a chat. */
+    /** The one button worth offering, such as Keep looking when a chat's walk back gave up. */
     actionLabel: String? = null,
     onAction: (() -> Unit)? = null,
+    /** A glyph before [actionLabel], where the action has one. */
+    actionIcon: ImageVector? = null,
+    /** Puts the remote on the button; see [StateScaffold]'s takeFocus. */
+    takeFocus: Boolean = true,
+    /** A second way on beside [actionLabel] (Downloads: Go to Chats, and Download a season). */
+    secondLabel: String? = null,
+    onSecondAction: (() -> Unit)? = null,
+    /** A text link under the buttons, for a way that is useful but never the page's main one (Downloads: Open folder). */
+    linkLabel: String? = null,
+    onLink: (() -> Unit)? = null,
+    /**
+     * On a television, the empty state under a card that already fills much of the screen (Downloads' storage card): one
+     * row, a small icon, the sentence and the buttons, so card, sentence and both buttons fit whole on a 1080p panel.
+     * Phones and desktops ignore it.
+     */
+    compact: Boolean = false,
 ) {
     val touch = isTouch()
     val muted = Tone.muted
-    Box(
-        Modifier.fillMaxSize().padding(horizontal = if (touch) PhonePad.Side else 72.dp),
-        contentAlignment = Alignment.Center,
-    ) {
+    if (compact && !touch) {
+        CompactEmptyRow(message, icon, actionLabel, onAction, actionIcon, takeFocus, secondLabel, onSecondAction)
+        return
+    }
+    StatePage(touch) {
         // On a phone it rises in rather than appearing, so a list emptying or a load failing
         // reads as the page changing, not a flash.
         Column(
@@ -334,23 +440,85 @@ fun BigEmpty(
             if (actionLabel != null && onAction != null) {
                 val focus = remember { FocusRequester() }
                 Spacer(Modifier.size(4.dp))
-                TmButton(onClick = onAction, modifier = Modifier.focusRequester(focus)) {
-                    Text(actionLabel)
+                // Wrapped rather than squeezed, for a narrow phone and the longer languages.
+                @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+                androidx.compose.foundation.layout.FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    TmButton(onClick = onAction, modifier = Modifier.focusRequester(focus)) {
+                        if (actionIcon != null) {
+                            Icon(actionIcon, contentDescription = null, modifier = Modifier.size(20.dp))
+                            Spacer(Modifier.width(8.dp))
+                        }
+                        Text(actionLabel)
+                    }
+                    if (secondLabel != null && onSecondAction != null) {
+                        TmButton(onClick = onSecondAction) { Text(secondLabel) }
+                    }
                 }
-                if (!touch) {
-                    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+                if (!touch && takeFocus) {
+                    LaunchedEffect(Unit) { val _ = runCatching { focus.requestFocus() } }
                 }
+            }
+            if (linkLabel != null && onLink != null) {
+                androidx.compose.material3.TextButton(onClick = onLink, modifier = Modifier.heightIn(min = 48.dp)) { Text(linkLabel) }
             }
         }
     }
 }
+
+/** [BigEmpty]'s compact television form: icon, sentence and buttons on one row, 64 dp of icon at most. */
+@Composable
+private fun CompactEmptyRow(
+    message: String,
+    icon: ImageVector,
+    actionLabel: String?,
+    onAction: (() -> Unit)?,
+    actionIcon: ImageVector?,
+    takeFocus: Boolean,
+    secondLabel: String?,
+    onSecondAction: (() -> Unit)?,
+) {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).testTag(COMPACT_EMPTY_TAG),
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        EmptyArt(icon, size = 56.dp)
+        Text(
+            message,
+            style = MaterialTheme.typography.titleMedium,
+            color = Tone.muted,
+            maxLines = 3,
+            modifier = Modifier.weight(1f),
+        )
+        if (actionLabel != null && onAction != null) {
+            val focus = remember { FocusRequester() }
+            TmButton(onClick = onAction, modifier = Modifier.focusRequester(focus)) {
+                if (actionIcon != null) {
+                    Icon(actionIcon, contentDescription = null, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(8.dp))
+                }
+                Text(actionLabel, maxLines = 1)
+            }
+            if (secondLabel != null && onSecondAction != null) {
+                TmButton(onClick = onSecondAction) { Text(secondLabel, maxLines = 1) }
+            }
+            if (takeFocus) LaunchedEffect(Unit) { val _ = runCatching { focus.requestFocus() } }
+        }
+    }
+}
+
+/** The compact empty row's test tag. */
+const val COMPACT_EMPTY_TAG = "compact-empty"
 
 /**
  * Something went wrong: what, Try again where there is something to retry, and Send logs
  * ([SendLogsButton]) for a report. [sendLogs] is off only where a screen offers its own.
  */
 @Composable
-fun BigError(message: String, onRetry: (() -> Unit)?, sendLogs: Boolean = true) {
+fun BigError(message: String, onRetry: (() -> Unit)?, sendLogs: Boolean = true, takeFocus: Boolean = true) {
     val s = LocalStrings.current
     val touch = isTouch()
     val danger = Tone.danger
@@ -358,10 +526,7 @@ fun BigError(message: String, onRetry: (() -> Unit)?, sendLogs: Boolean = true) 
     val muted = Tone.muted
     // 72dp of margin either side is a tenth of a television and a third of a phone, which leaves
     // the sentence in a column too narrow to read.
-    Box(
-        Modifier.fillMaxSize().padding(horizontal = if (touch) PhonePad.Side else 72.dp),
-        contentAlignment = Alignment.Center,
-    ) {
+    StatePage(touch) {
         // On a phone it rises in rather than appearing, so a list emptying or a load failing
         // reads as the page changing, not a flash.
         Column(
@@ -414,11 +579,15 @@ fun BigError(message: String, onRetry: (() -> Unit)?, sendLogs: Boolean = true) 
                     }
                     // The remote needs somewhere to land; a finger does not, and taking focus on a
                     // phone only draws a ring around the button.
-                    if (!touch) {
-                        LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+                    if (!touch && takeFocus) {
+                        LaunchedEffect(Unit) { val _ = runCatching { focus.requestFocus() } }
                     }
                 }
-                if (sendLogs) SendLogsButton()
+                if (sendLogs) {
+                    SendLogsButton()
+                    // Beside it where the build has a log inbox (L5); nothing otherwise.
+                    com.tmplayer.ui.settings.SendToDeveloperButton()
+                }
             }
         }
     }

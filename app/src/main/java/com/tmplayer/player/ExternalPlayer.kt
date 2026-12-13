@@ -2,13 +2,12 @@ package com.tmplayer.player
 
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.util.Log
-import androidx.core.content.FileProvider
 import com.tmplayer.data.LocalFileAvailability
 import com.tmplayer.data.Td
 import com.tmplayer.data.valueOrNull
 import com.tmplayer.i18n.L
-import java.io.File
 
 /**
  * Hands one Telegram video to whatever else on the device can play it.
@@ -25,9 +24,6 @@ import java.io.File
 object ExternalPlayer {
 
     private const val TAG = "ExternalPlayer"
-
-    /** The authority the manifest declares, scoped to TDLib's cache and the Downloads folder. */
-    private const val AUTHORITY_SUFFIX = ".updates"
 
     /** What another app would actually get if it were handed this file right now. */
     enum class Readiness {
@@ -116,11 +112,11 @@ object ExternalPlayer {
      * often TMPlayer: the viewer asks to leave and arrives back where they started.
      */
     fun chooserFor(context: Context, path: String, title: String, mimeType: String): Intent? {
-        val file = File(path)
-        if (!file.isFile || file.length() <= 0) return null
-        val uri = runCatching {
-            FileProvider.getUriForFile(context, context.packageName + AUTHORITY_SUFFIX, file)
-        }.onFailure { Log.w(TAG, "Cannot hand out $path", it) }.getOrNull() ?: return null
+        val uri = com.tmplayer.data.LocalVideo.handoutUri(context, path)
+        if (uri == null) {
+            Log.w(TAG, "Cannot hand out $path")
+            return null
+        }
 
         val view = Intent(Intent.ACTION_VIEW)
             .setDataAndType(uri, mimeType.ifBlank { "video/*" })
@@ -131,6 +127,52 @@ object ExternalPlayer {
             // grant has to survive being handed on to whichever app is picked.
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
+    }
+
+    /**
+     * An explicit `ACTION_VIEW` for one chosen app (PR4): aimed at the component the viewer picked,
+     * never at "whoever wins", so the app that opens is the one they chose and TMPlayer cannot win
+     * its own handover. [uri] is a `content://` address (a finished file, with a read grant for
+     * that package) or the `http://127.0.0.1` address of an [ExternalStreams] session. The extras
+     * are each app's own ([ExternalExtras.forApp]); [subtitle] goes only where it can be named.
+     */
+    fun viewIntent(
+        context: Context,
+        app: ExternalApp,
+        uri: Uri,
+        mimeType: String,
+        title: String,
+        positionMs: Long,
+        subtitle: Uri? = null,
+    ): Intent {
+        val intent = Intent(Intent.ACTION_VIEW)
+            .setDataAndType(uri, mimeType.ifBlank { "video/*" })
+            .setClassName(app.packageName, app.className)
+            .putExtra(Intent.EXTRA_TITLE, title)
+        for (extra in ExternalExtras.forApp(app.packageName, title, positionMs, subtitle?.toString())) {
+            when (extra) {
+                is ExternalExtra.Text -> intent.putExtra(extra.key, extra.value)
+                is ExternalExtra.Whole -> intent.putExtra(extra.key, extra.value)
+                is ExternalExtra.Long64 -> intent.putExtra(extra.key, extra.value)
+                is ExternalExtra.Flag -> intent.putExtra(extra.key, extra.value)
+            }
+        }
+        if (subtitle != null && ExternalExtras.takesSubtitleArray(app.packageName)) {
+            // MX Player: `subs` is a Uri array and `subs.enable` the ones shown at once. UNVERIFIED on a real install.
+            intent.putExtra("subs", arrayOf(subtitle)).putExtra("subs.enable", arrayOf(subtitle))
+        }
+        // The grant on the intent covers its data only: the subtitle in an extra gets its own, or the
+        // other app is refused the file it was named.
+        if (subtitle != null && subtitle.scheme == "content") {
+            val _ = runCatching { context.grantUriPermission(app.packageName, subtitle, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+        }
+        if (uri.scheme == "content") {
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            // The explicit grant too, for an app that reads on another thread after its activity is gone.
+            val _ = runCatching { context.grantUriPermission(app.packageName, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+        }
+        if (context !is android.app.Activity) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return intent
     }
 
     /**

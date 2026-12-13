@@ -6,41 +6,17 @@ import kotlinx.coroutines.flow.asStateFlow
 import java.io.File
 import java.util.Properties
 
-/**
- * The poster and overview switches as this device knows them.
- *
- * [enabled] is on unless the viewer turns it off (the user's call on 2026-10-13: posters are what make
- * the grid readable). A lookup sends only a video's cleaned name to TMDB, TVmaze or AniList, and the
- * privacy page says so. [ownKey] is a TMDB key of the
- * viewer's own, used instead of the build's. [refusedKey] is a fingerprint of a key TMDB refused,
- * so TMDB stays off for that key and comes back by itself when an update brings another.
- */
-data class MetaSettings(
-    val enabled: Boolean = true,
-    val ownKey: String = "",
-    val refusedKey: String = "",
-    val refusedAt: Long = 0,
-    /** Skip intro, recap and credits buttons in the player, from TheIntroDB and AniSkip. */
-    val skipTimes: Boolean = true,
-    /**
-     * Whether [enabled] was turned off by this version or a later one (Settings, the first-run
-     * switch, the grid's note, a restore). False with [enabled] off means the off came from an
-     * older version, when off was the default, so the viewer is asked once (see [MetaNotice]).
-     */
-    val offByChoice: Boolean = false,
-)
-
 /** [MetaSettings] kept in a small properties file in the app's private storage. */
-class MetadataStore(private val file: File) {
+class MetadataStore(private val file: File) : MetaSettingsStore {
 
     private val state = MutableStateFlow(load())
 
-    val settings: StateFlow<MetaSettings> = state.asStateFlow()
+    override val settings: StateFlow<MetaSettings> = state.asStateFlow()
 
-    val now: MetaSettings get() = state.value
+    override val now: MetaSettings get() = state.value
 
     @Synchronized
-    fun update(change: (MetaSettings) -> MetaSettings) {
+    override fun update(change: (MetaSettings) -> MetaSettings) {
         val next = change(state.value)
         if (next == state.value) return
         save(next)
@@ -49,14 +25,22 @@ class MetadataStore(private val file: File) {
 
     private fun load(): MetaSettings {
         val p = Properties()
-        runCatching { if (file.isFile) file.inputStream().use { p.load(it) } }
+        val _ = runCatching { if (file.isFile) file.inputStream().use { p.load(it) } }
+        // Posters were turned back on once for everybody (user, 2026-10-22); what is chosen after
+        // that, with the mark saved beside it, stands.
+        val onAgain = p.getProperty(ON_AGAIN) == "true"
         return MetaSettings(
-            enabled = p.getProperty("enabled") != "false",
+            enabled = !onAgain || p.getProperty("enabled") != "false",
             ownKey = p.getProperty("own_key").orEmpty(),
             refusedKey = p.getProperty("refused_key").orEmpty(),
             refusedAt = p.getProperty("refused_at")?.toLongOrNull() ?: 0L,
+            omdbKey = p.getProperty("omdb_key").orEmpty(),
+            omdbRefusedKey = p.getProperty("omdb_refused_key").orEmpty(),
             skipTimes = p.getProperty("skip_times") != "false",
-            offByChoice = p.getProperty("off_by_choice") == "true",
+            trailersInApp = p.getProperty("trailers_in_app") != "false",
+            searchOnlyMine = p.getProperty("search_only_mine") == "true",
+            skipModes = SkipModes.decode(p.getProperty("skip_modes")),
+            offByChoice = onAgain && p.getProperty("off_by_choice") == "true",
         )
     }
 
@@ -66,9 +50,15 @@ class MetadataStore(private val file: File) {
         p["own_key"] = s.ownKey
         p["refused_key"] = s.refusedKey
         p["refused_at"] = s.refusedAt.toString()
+        p["omdb_key"] = s.omdbKey
+        p["omdb_refused_key"] = s.omdbRefusedKey
         p["skip_times"] = s.skipTimes.toString()
+        p["trailers_in_app"] = s.trailersInApp.toString()
+        p["search_only_mine"] = s.searchOnlyMine.toString()
+        p["skip_modes"] = s.skipModes.encode()
         p["off_by_choice"] = s.offByChoice.toString()
-        runCatching {
+        p[ON_AGAIN] = "true"
+        val _ = runCatching {
             file.parentFile?.mkdirs()
             val temp = File(file.parentFile, file.name + ".tmp")
             temp.outputStream().use { p.store(it, null) }
@@ -77,5 +67,10 @@ class MetadataStore(private val file: File) {
                 temp.renameTo(file)
             }
         }
+    }
+
+    private companion object {
+        /** Saved with every write once posters were turned back on for everybody; see [load]. */
+        const val ON_AGAIN = "posters_on_again"
     }
 }

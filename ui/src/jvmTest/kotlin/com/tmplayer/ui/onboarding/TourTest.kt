@@ -49,6 +49,19 @@ class TourTest {
     }
 
     @Test
+    fun `the Settings page's lines name Settings' pages as they are now`() {
+        // U20 grouped Settings by job: each line starts with a page's name as the list says it
+        // (Appearance shortened), and the last says where Settings is.
+        val pages = com.tmplayer.data.SettingsGroup.entries.map { Translator.messages.text(it.title) } + "Appearance"
+        for (form in DeviceForm.entries) {
+            for (line in Translator.messages.tourCopy(TourPage.Settings, form).lines.dropLast(1)) {
+                val named = line.substringBefore(':')
+                assertTrue("$form: \"$named\" is a page of Settings ($pages)", named in pages)
+            }
+        }
+    }
+
+    @Test
     fun `a picture's badges never outnumber its page's lines`() {
         for (form in DeviceForm.entries) {
             for (page in Tour.pages(form)) {
@@ -60,7 +73,7 @@ class TourTest {
     }
 
     @Test
-    fun `an updated install is offered the tour once, a fresh sign in has it after the setup`() = runBlocking {
+    fun `an updated install and a fresh sign in are both offered the tour once`() = runBlocking {
         val updated = store()
         assertEquals(SettingsStore.TourState.Never, updated.tourState.first())
         updated.openTour()
@@ -71,7 +84,8 @@ class TourTest {
         val fresh = store()
         fresh.armSetup()
         fresh.markSetupDone()
-        assertEquals("never offered after the setup showed it", SettingsStore.TourState.Done, fresh.tourState.first())
+        // The tour is no longer a counted part of the setup: it is offered on its own after it.
+        assertEquals("offered once after the setup", SettingsStore.TourState.Never, fresh.tourState.first())
     }
 
     private fun store(): SettingsStore {

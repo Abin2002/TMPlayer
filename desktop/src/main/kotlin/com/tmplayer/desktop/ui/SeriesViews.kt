@@ -23,7 +23,6 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -46,6 +45,12 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import com.tmplayer.data.EpisodeGuide
+import com.tmplayer.ui.browse.seasonName
 import com.tmplayer.data.OfflineDownloads
 import com.tmplayer.data.Series
 import com.tmplayer.data.SeriesSeason
@@ -53,9 +58,16 @@ import com.tmplayer.data.SettingsStore
 import com.tmplayer.ui.browse.SeriesArt
 import com.tmplayer.ui.browse.SeriesPanel
 import com.tmplayer.ui.browse.SeriesWatch
+import com.tmplayer.ui.browse.ShowMenu
+import androidx.compose.ui.input.pointer.isCtrlPressed
+import androidx.compose.ui.input.pointer.isPrimaryPressed
+import androidx.compose.ui.input.pointer.isSecondaryPressed
+import androidx.compose.ui.input.pointer.onPointerEvent
+import com.tmplayer.ui.browse.rememberShowActions
 import com.tmplayer.ui.browse.seriesProgressLine
 import com.tmplayer.ui.browse.seriesSummary
 import com.tmplayer.ui.components.rememberToast
+import com.tmplayer.ui.components.PressOutlinedButton
 import com.tmplayer.ui.i18n.LocalStrings
 import com.tmplayer.ui.icons.TmIcons
 import com.tmplayer.ui.nav.BackHandler
@@ -87,6 +99,7 @@ internal fun rememberSeriesWatch(state: ShellState): SeriesWatch {
  * the show.
  */
 @Composable
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 internal fun SeriesPoster(
     series: Series,
     watch: SeriesWatch,
@@ -95,8 +108,15 @@ internal fun SeriesPoster(
     index: Int = 0,
     /** A 2:3 poster card, as in a chat's grid of films and shows. */
     poster: Boolean = false,
-    /** A row of a chat's list, as a video's row is drawn ([Poster]'s row). */
-    row: Boolean = false,
+    /**
+     * For the show's menu ([ShowMenu]) on a right click or the context menu key, as a video's
+     * poster has its own (HX20); null leaves the menu out.
+     */
+    state: ShellState? = null,
+    /** In a grid outside the show's chat (Home): the menu offers Go to it. */
+    outsideChat: Boolean = true,
+    /** The Details layout: the show as a row with its seasons, story and a Play button for the next episode. */
+    rows: Boolean = false,
 ) {
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
@@ -106,49 +126,67 @@ internal fun SeriesPoster(
     val scale by animateFloatAsState(if (hovered || focused) 1.05f else 1f)
     val requester = remember { FocusRequester() }
     val progress = watch.progress(series)
+    var menu by remember(series.key) { mutableStateOf(false) }
     val behaviour = Modifier
             .hoverable(interaction)
             .then(if (nav != null) Modifier.navCell(nav, index, requester) else Modifier.focusRequester(requester))
-            .onFocusChanged { hasFocus = it.isFocused }
+            .onFocusChanged { hasFocus = it.hasFocus }
             .onPreviewKeyEvent { event ->
-                if (event.type == KeyEventType.KeyDown && (event.key == Key.Enter || event.key == Key.NumPadEnter || event.key == Key.Spacebar)) {
-                    onOpen()
-                    true
-                } else {
-                    false
+                if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                when {
+                    event.key == Key.Enter || event.key == Key.NumPadEnter || event.key == Key.Spacebar -> {
+                        onOpen()
+                        true
+                    }
+                    state != null && event.key == Key.Menu -> {
+                        menu = true
+                        true
+                    }
+                    else -> false
                 }
             }
-            .clickable(interactionSource = interaction, indication = null, onClick = onOpen)
-    if (row) {
-        val shape = androidx.compose.foundation.shape.RoundedCornerShape(com.tmplayer.ui.theme.Corner.Medium)
-        androidx.compose.foundation.layout.Row(
-            behaviour
-                .fillMaxWidth()
-                .clip(shape)
+            .then(
+                if (state != null) {
+                    Modifier.onPointerEvent(androidx.compose.ui.input.pointer.PointerEventType.Press) { event ->
+                        val macContext = com.tmplayer.desktop.os.OsInfo.isMac && event.keyboardModifiers.isCtrlPressed && event.buttons.isPrimaryPressed
+                        if (event.buttons.isSecondaryPressed || macContext) menu = true
+                    }
+                } else {
+                    Modifier
+                },
+            )
+            .clickable(interactionSource = interaction, indication = null, role = androidx.compose.ui.semantics.Role.Button, onClick = onOpen)
+    if (menu && state != null) {
+        val whole = com.tmplayer.ui.browse.rememberWholeSeries(series)
+        val toast = rememberToast()
+        val actions = rememberShowActions(
+            whole, watch, state.settings, state.watched,
+            chatTitle = state.chatTitleOf(series.cover.chatId),
+            onMessage = toast,
+            onOpenChat = if (outsideChat) state.chatOf(series.cover.chatId)?.let { chat -> { state.go(Destination.Chats); state.openChat(chat) } } else null,
+            undoToast = com.tmplayer.ui.components.rememberActionToast(),
+        )
+        ShowMenu(whole, watch, actions, onDismiss = { menu = false; val _ = runCatching { requester.requestFocus() } }, onOpen = onOpen)
+    }
+    if (rows) {
+        val summary = seriesSummary(series)
+        val facts = com.tmplayer.ui.browse.rememberShowRowFacts(series.cover, series.title, summary, progress.watched, progress.total, progress.finished)
+        val next = progress.next
+        val playNext: (() -> Unit)? = if (state != null && next != null) ({ state.openPlayer(watch.pick(next, progress), startFromBeginning = false) }) else null
+        com.tmplayer.ui.browse.DetailListRow(
+            facts = facts,
+            art = { artModifier ->
+                Box(artModifier) {
+                    SeriesArt(series, progress, Modifier.fillMaxSize(), poster = true, fresh = remember(series, watch) { watch.newEpisodes(series) > 0 })
+                }
+            },
+            body = behaviour
                 .background(if (hovered || focused) Tone.surfaceHigh else androidx.compose.ui.graphics.Color.Transparent)
-                .then(if (focused) Modifier.border(com.tmplayer.ui.theme.Focus.Ring, Tone.accent, shape) else Modifier)
-                .padding(8.dp),
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-        ) {
-            Box(
-                Modifier
-                    .width(ROW_POSTER)
-                    .clip(androidx.compose.foundation.shape.RoundedCornerShape(com.tmplayer.ui.theme.Corner.Small)),
-            ) {
-                SeriesArt(series, progress, Modifier.fillMaxWidth(), compact = true, poster = true)
-            }
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(series.title, style = MaterialTheme.typography.titleSmall, color = Tone.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Text(
-                    listOfNotNull(seriesSummary(series), seriesProgressLine(progress)).joinToString("  ·  "),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if (progress.watched > 0) Tone.accent else Tone.muted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
+                .then(if (focused) Modifier.border(com.tmplayer.ui.theme.Focus.Ring, Tone.accent, MaterialTheme.shapes.medium) else Modifier),
+            onPlay = playNext,
+            playModifier = if (playNext != null) Modifier.clickable(role = androidx.compose.ui.semantics.Role.Button) { playNext() } else Modifier,
+            large = true,
+        )
         return
     }
     Column(
@@ -192,24 +230,48 @@ internal fun SeriesPoster(
 @Composable
 internal fun SeriesPage(
     state: ShellState,
-    series: Series,
+    shown: Series,
     watch: SeriesWatch,
     onClose: () -> Unit,
     startOpen: Boolean = false,
+    /** Opened outside the show's chat (Home, search, Watch later): the page offers Go to it. */
+    outsideChat: Boolean = true,
 ) {
+    // Every episode its chat holds, not only those the screen behind had read.
+    val whole = com.tmplayer.ui.browse.rememberWholeSeries(shown)
+    // Group versions of an episode (issue #43): one row with a versions chip, or a row per version.
+    val groupVersions by state.settings.groupEpisodeVersions.collectAsState(initial = true)
+    val picks by state.settings.copyPicks.collectAsState(initial = emptyMap())
+    val series = remember(whole, groupVersions) { if (groupVersions) whole else com.tmplayer.data.EpisodeVersions.ungrouped(whole) }
     val s = LocalStrings.current
     BackHandler(enabled = true) { onClose() }
     val scope = rememberCoroutineScope()
     val toast = rememberToast()
     val history by state.settings.downloadHistory.collectAsState(initial = emptyList())
+    val onlyMine by state.settings.seriesOnlyMine.collectAsState(initial = false)
     val index = remember(history) { history.associateBy { "${it.chatId}:${it.messageId}" } }
-    Box(Modifier.fillMaxSize()) {
+    // Over the page and its header, with none of its own: the window's buttons show on their own.
+    CoverWindowControls()
+    // The same margin as a video's page, so the two title pages start on one line.
+    val margin = titlePageMargin()
+    androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize()) {
+        // A window wider than the content column keeps the words and the episodes in a centred
+        // column with equal gutters, as a video's page does; the backdrop still runs full bleed.
+        val gutter = maxOf(margin, (maxWidth - com.tmplayer.ui.browse.TitlePageContentMax) / 2)
         SeriesPanel(
             series = series,
             watch = watch,
+            versions = if (groupVersions) {
+                remember(picks) {
+                    com.tmplayer.ui.browse.EpisodeVersionChoice(picks) { copy -> scope.launch { val _ = runCatching { state.settings.setCopyPick(copy) } } }
+                }
+            } else {
+                null
+            },
             // The Play pill plays, always: it names the episode it starts, and one that opened
             // the pane instead was pressed again and again for the same pane.
             onPlay = { state.openPlayer(it, startFromBeginning = false) },
+            onStartOver = { state.openPlayer(it, startFromBeginning = true) },
             // An episode's card is a tile: its page first, as a poster opens it (Settings, "Open a
             // video's page first"), and the card has the keyboard again when the pane closes.
             onOpenEpisode = if (state.detailFirst) {
@@ -219,11 +281,16 @@ internal fun SeriesPage(
             } else {
                 null
             },
-            contentPadding = PaddingValues(start = 32.dp, end = 32.dp, bottom = 24.dp),
+            contentPadding = PaddingValues(start = gutter, end = gutter, bottom = 24.dp + com.tmplayer.ui.components.LocalBottomChrome.current),
             modifier = Modifier.fillMaxSize(),
-            seasonPicker = { selected, onSelect ->
-                SeasonDropdown(series.seasons, selected, onSelect, startOpen)
+            seasonPicker = { stops, selected, guide, onSelect ->
+                SeasonDropdown(stops, selected, guide, onSelect, startOpen)
             },
+            // Every season the metadata knows, or only the viewer's own: kept for the next show too.
+            onlyMine = onlyMine,
+            onOnlyMine = { on -> scope.launch { state.settings.setSeriesOnlyMine(on) } },
+            // The search palette on the show and the episode's code, over this page.
+            onFindElsewhere = { words -> state.searchEverywhere(words) },
             onOpenItem = { state.openDetail(DetailRequest(it, state.chatTitleOf(it.chatId), outsideChat = true)) },
             onDownload = { request ->
                 scope.launch {
@@ -238,46 +305,66 @@ internal fun SeriesPage(
                     )
                 }
             },
+            // The season's buttons say Downloaded once every episode is, from the same index.
+            downloadedIds = index.keys,
             chatTitle = state.chatTitleOf(series.cover.chatId),
             // Over the backdrop on a dark disc, in a band that fills in as the page scrolls.
             onBack = onClose,
+            // Watch later, Mark as watched and, from outside the show's chat, Go to it (HX20).
+            showActions = rememberShowActions(
+                series, watch, state.settings, state.watched,
+                chatTitle = state.chatTitleOf(series.cover.chatId),
+                onMessage = toast,
+                onOpenChat = if (outsideChat) state.chatOf(series.cover.chatId)?.let { chat -> { onClose(); state.go(Destination.Chats); state.openChat(chat) } } else null,
+                undoToast = com.tmplayer.ui.components.rememberActionToast(),
+            ),
         )
     }
 }
 
-/** "Season 2 · 4 episodes" on a button, and every season in the menu under it. */
+/** "Season 2 · 4 episodes" on a button, and every season in the menu under it, those held with a dot. */
 @Composable
 internal fun SeasonDropdown(
-    seasons: List<SeriesSeason>,
+    seasons: List<EpisodeGuide.Season>,
     selected: Int,
+    guide: Boolean,
     onSelect: (Int) -> Unit,
     startOpen: Boolean = false,
 ) {
     val s = LocalStrings.current
     var open by remember { mutableStateOf(startOpen) }
-    val current = seasons.firstOrNull { it.number == selected } ?: seasons.first()
+    // No seasons, nothing to pick from: the button is left out rather than crash on a show with none.
+    val current = seasons.firstOrNull { it.number == selected } ?: seasons.firstOrNull() ?: return
     Box {
-        OutlinedButton(onClick = { open = true }) {
+        PressOutlinedButton(onClick = { open = true }) {
             Text(
-                s.seriesSeason(current.number) + "  ·  " + s.seriesEpisodesCount(current.episodes.size),
+                seasonName(current.number, s) + (seasonLine(current, guide, s)?.let { "  ·  $it" } ?: ""),
                 style = MaterialTheme.typography.labelLarge,
             )
             Icon(TmIcons.ChevronDown, contentDescription = s.seriesSeasonPicker, modifier = Modifier.size(20.dp))
         }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+        com.tmplayer.ui.components.TmDropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             seasons.forEach { season ->
+                val held = season.state == EpisodeGuide.State.InChat
                 DropdownMenuItem(
                     text = {
-                        Column {
-                            Text(
-                                s.seriesSeason(season.number),
-                                color = if (season.number == selected) Tone.accent else Color.Unspecified,
-                            )
-                            Text(
-                                s.seriesEpisodesCount(season.episodes.size),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = Tone.muted,
-                            )
+                        Column(Modifier.alpha(if (held || season.number == selected) 1f else 0.62f)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                // "In your chats" by presence, not by a count that may be wrong.
+                                if (guide && held) {
+                                    Box(
+                                        Modifier.size(7.dp).clip(CircleShape).background(Tone.accent)
+                                            .clearAndSetSemantics { contentDescription = s.seriesInYourChats },
+                                    )
+                                }
+                                Text(
+                                    seasonName(season.number, s),
+                                    color = if (season.number == selected) Tone.accent else Color.Unspecified,
+                                )
+                            }
+                            seasonLine(season, guide, s)?.let {
+                                Text(it, style = MaterialTheme.typography.bodySmall, color = Tone.muted)
+                            }
                         }
                     },
                     onClick = {
@@ -288,4 +375,12 @@ internal fun SeasonDropdown(
             }
         }
     }
+}
+
+/** The line under a season's name: the metadata's count, "Not in your chats yet", or when it airs. */
+private fun seasonLine(season: EpisodeGuide.Season, guide: Boolean, s: com.tmplayer.i18n.Messages): String? = when {
+    !guide -> s.seriesEpisodesCount(season.inChat)
+    season.state == EpisodeGuide.State.Missing -> s.seriesNotInChats
+    season.state == EpisodeGuide.State.Upcoming -> season.airDate?.let { s.detailAirsOn(com.tmplayer.ui.browse.day(it, s)) } ?: s.detailUpcoming
+    else -> season.total?.let { s.seriesEpisodesCount(it) }
 }

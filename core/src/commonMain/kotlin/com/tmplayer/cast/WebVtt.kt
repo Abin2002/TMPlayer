@@ -18,6 +18,9 @@ object WebVtt {
     /** An HLS subtitle segment's tie to the media clock: cue time zero is media time zero. */
     const val TIMESTAMP_MAP = "X-TIMESTAMP-MAP=MPEGTS:0,LOCAL:00:00:00.000"
 
+    /** The most hours a cue's time is read with; a longer number is a broken file. */
+    private const val MAX_HOURS = 99_999L
+
     data class Cue(val startMs: Long, val endMs: Long, val text: String)
 
     /** [bytes] in the format [extension] names (srt, ass, ssa, vtt) as one WebVTT text. */
@@ -37,6 +40,27 @@ object WebVtt {
             if (cue.text.isBlank() || cue.endMs <= cue.startMs) return@forEach
             sb.append(stamp(cue.startMs)).append(" --> ").append(stamp(cue.endMs)).append('\n')
             // A blank line inside a cue would end it; WebVTT also forbids "-->" in the text.
+            sb.append(cue.text.replace("-->", "->").lines().filter { it.isNotBlank() }.joinToString("\n"))
+            sb.append("\n\n")
+        }
+        return sb.toString()
+    }
+
+    /** MIME type of [writeSrt]'s output, as DLNA renderers (Samsung, LG) ask for it. */
+    const val SRT_MIME = "text/srt"
+
+    /**
+     * The same cues as SubRip, for the renderers that read SRT beside the video and not WebVTT
+     * (DLNA). Numbered from 1, `HH:MM:SS,mmm` times, and a cue that is blank or ends before it
+     * starts is left out, as [write] does.
+     */
+    fun writeSrt(cues: List<Cue>): String {
+        val sb = StringBuilder()
+        var n = 0
+        cues.sortedBy { it.startMs }.forEach { cue ->
+            if (cue.text.isBlank() || cue.endMs <= cue.startMs) return@forEach
+            sb.append(++n).append('\n')
+            sb.append(stamp(cue.startMs).replace('.', ',')).append(" --> ").append(stamp(cue.endMs).replace('.', ',')).append('\n')
             sb.append(cue.text.replace("-->", "->").lines().filter { it.isNotBlank() }.joinToString("\n"))
             sb.append("\n\n")
         }
@@ -81,23 +105,40 @@ object WebVtt {
                 body.append(lines[i].trim())
                 i++
             }
-            cues += Cue(start, end, cleanSrt(body.toString()))
+            // A time that is not a number (too many digits, non ASCII digits) drops this cue only.
+            if (start != null && end != null) cues += Cue(start, end, cleanSrt(body.toString()))
         }
         return cues
     }
 
-    private fun ms(h: String, m: String, s: String, frac: String): Long {
-        val f = frac.padEnd(3, '0').take(3).toLong()
-        return h.toLong() * 3_600_000 + m.toLong() * 60_000 + s.toLong() * 1000 + f
+    /** A timestamp's parts as milliseconds, or null when a part is not plain ASCII digits that fit (outside data). */
+    private fun ms(h: String, m: String, s: String, frac: String): Long? {
+        val f = asciiLong(frac.padEnd(3, '0').take(3)) ?: return null
+        val hours = asciiLong(h) ?: return null
+        val minutes = asciiLong(m) ?: return null
+        val seconds = asciiLong(s) ?: return null
+        return hours.coerceAtMost(MAX_HOURS) * 3_600_000 + minutes * 60_000 + seconds * 1000 + f
     }
+
+    /** Digits 0 to 9 only (the regex's backslash-d may match others on some platforms), null on overflow. */
+    private fun asciiLong(text: String): Long? =
+        if (text.isEmpty() || text.any { it !in '0'..'9' }) null else text.toLongOrNull()
+
+    private val SRT_BRACE_TAG = Regex("""\{\\[^}]*\}""")
+    private val FONT_TAG = Regex("""</?font[^>]*>""", RegexOption.IGNORE_CASE)
+    private val BIU_TAG = Regex("""<(/?)([biu])>""", RegexOption.IGNORE_CASE)
+    private val OTHER_TAG = Regex("""<(?!/?[biu]>)[^>]*>""")
+    private val BARE_AMPERSAND = Regex("""&(?![A-Za-z]+;|#[0-9]+;)""")
+    private val ASS_DRAWING = Regex("""\\p[1-9]""")
+    private val ASS_OVERRIDE = Regex("""\{[^}]*\}""")
 
     /** SubRip's tags WebVTT also has stay; font colours and the ASS-style braces in some files go. */
     private fun cleanSrt(text: String): String =
-        text.replace(Regex("""\{\\[^}]*\}"""), "")
-            .replace(Regex("""</?font[^>]*>""", RegexOption.IGNORE_CASE), "")
-            .replace(Regex("""<(/?)([biu])>""", RegexOption.IGNORE_CASE)) { "<${it.groupValues[1]}${it.groupValues[2].lowercase()}>" }
-            .replace(Regex("""<(?!/?[biu]>)[^>]*>"""), "")
-            .replace(Regex("""&(?![A-Za-z]+;|#[0-9]+;)"""), "&amp;")
+        text.replace(SRT_BRACE_TAG, "")
+            .replace(FONT_TAG, "")
+            .replace(BIU_TAG) { "<${it.groupValues[1]}${it.groupValues[2].lowercase()}>" }
+            .replace(OTHER_TAG, "")
+            .replace(BARE_AMPERSAND, "&amp;")
 
     fun parseAss(text: String): List<Cue> {
         val lines = text.replace("\r\n", "\n").replace('\r', '\n').split('\n')
@@ -122,9 +163,9 @@ object WebVtt {
                     val textAt = format.indexOf("text").takeIf { it >= 0 } ?: (format.size - 1)
                     val body = fields[textAt]
                     // A drawing (\p1 and on) is a shape, not words.
-                    if (Regex("""\\p[1-9]""").containsMatchIn(body)) continue
+                    if (ASS_DRAWING.containsMatchIn(body)) continue
                     val plain = body
-                        .replace(Regex("""\{[^}]*\}"""), "")
+                        .replace(ASS_OVERRIDE, "")
                         .replace("\\N", "\n").replace("\\n", "\n").replace("\\h", " ")
                         .replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
                         .trim()
@@ -172,7 +213,7 @@ object WebVtt {
                 body.append(lines[i].trim())
                 i++
             }
-            cues += Cue(start, end, body.toString())
+            if (start != null && end != null) cues += Cue(start, end, body.toString())
         }
         return cues
     }
@@ -188,8 +229,8 @@ object WebVtt {
             Codecs.ASS, Codecs.SSA -> {
                 // ReadOrder, Layer, Style, Name, MarginL, MarginR, MarginV, Effect, Text.
                 val body = raw.split(',', limit = 9).let { if (it.size == 9) it[8] else raw }
-                if (Regex("""\\p[1-9]""").containsMatchIn(body)) return null
-                body.replace(Regex("""\{[^}]*\}"""), "")
+                if (ASS_DRAWING.containsMatchIn(body)) return null
+                body.replace(ASS_OVERRIDE, "")
                     .replace("\\N", "\n").replace("\\n", "\n").replace("\\h", " ")
                     .replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
                     .trim()
@@ -226,7 +267,7 @@ object WebVtt {
         val m = parts[1].toLongOrNull() ?: return null
         val sec = parts[2].split('.')
         val s = sec[0].toLongOrNull() ?: return null
-        val cs = sec.getOrNull(1)?.padEnd(2, '0')?.take(3)?.let { if (it.length == 2) it.toLong() * 10 else it.toLong() } ?: 0
+        val cs = sec.getOrNull(1)?.padEnd(2, '0')?.take(3)?.let { if (it.length == 2) it.toLongOrNull()?.times(10) else it.toLongOrNull() } ?: 0
         return h * 3_600_000 + m * 60_000 + s * 1000 + cs
     }
 }

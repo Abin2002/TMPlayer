@@ -63,7 +63,9 @@ import kotlin.system.exitProcess
  * - `--shots <dir>` puts S's screenshots there instead of Pictures/TMPlayer.
  * - `--press "<ms>:<key>;<ms>:<key>"` presses each key at its time through `java.awt.Robot`, for
  *   keys that need their own moment (A-B repeat, chapters). A key is a letter, or a name with
- *   modifiers in front: `r`, `shift+s`, `ctrl+right`, `ctrl+left`.
+ *   modifiers in front: `r`, `shift+s`, `ctrl+right`, `ctrl+left`, `up` (volume), `alt+-` (zoom out).
+ * - `--stereo <sbs|tab|rows|cols>[,rc|gm|yb|2d|vr][,swap]` turns 3D video on once the file plays, as the
+ *   menu's 3D video page would.
  * - `--quit-after <ms>` closes the window, so a scripted run ends on its own.
  */
 fun main(argv: Array<String>) {
@@ -98,6 +100,18 @@ fun main(argv: Array<String>) {
     val fullscreenAfter = value("--fullscreen-after")?.toLongOrNull()
     val fullscreenRounds = value("--fullscreen-rounds")?.toIntOrNull() ?: 1
     val menuPage = value("--menu")
+    val stereo = value("--stereo")?.split(',')?.let { parts ->
+        com.tmplayer.player.Stereo3d(
+            layout = when (parts[0]) {
+                "tab" -> com.tmplayer.player.Stereo3d.Layout.TopBottom
+                "rows" -> com.tmplayer.player.Stereo3d.Layout.RowInterleaved
+                "cols" -> com.tmplayer.player.Stereo3d.Layout.ColumnInterleaved
+                else -> com.tmplayer.player.Stereo3d.Layout.SideBySide
+            },
+            view = com.tmplayer.player.Stereo3d.View.ofKey(parts.getOrNull(1)),
+            swapEyes = "swap" in parts,
+        )
+    }
     val idleLimit = value("--idle-limit")?.toLongOrNull()
     val presses = value("--press").orEmpty().split(';').mapNotNull { step ->
         val (at, key) = step.split(':', limit = 2).takeIf { it.size == 2 } ?: return@mapNotNull null
@@ -109,6 +123,7 @@ fun main(argv: Array<String>) {
     // Online subtitles with this build's key, its account kept with the harness's settings.
     com.tmplayer.online.OnlineSubtitles.current = com.tmplayer.online.OnlineSubtitles(
         apiKey = com.tmplayer.desktop.BuildInfo.OPENSUBTITLES_API_KEY,
+        msoneKey = com.tmplayer.desktop.BuildInfo.MSONE_GATEWAY_KEY,
         store = com.tmplayer.online.OnlineSubtitlesStore(File(settingsDir, "online-subtitles.properties")),
         cache = com.tmplayer.online.SubtitleCache(File(settingsDir, "online-subtitles")),
         appVersion = com.tmplayer.desktop.BuildInfo.VERSION,
@@ -121,8 +136,21 @@ fun main(argv: Array<String>) {
             size = DpSize(w.dp, h.dp),
         )
         var fullscreen by remember { mutableStateOf(false) }
-        Window(onCloseRequest = ::exitApplication, state = state, title = "TMPlayer player (dev): ${file.name}") {
-            // The same way in as the app's window takes (see Main.kt).
+        Window(
+            onCloseRequest = ::exitApplication,
+            state = state,
+            title = "TMPlayer player (dev): ${file.name}",
+            onPreviewKeyEvent = PlayerKeyRoute::onWindowKey,
+        ) {
+            // The same ways in as the app's window takes (see Main.kt).
+            androidx.compose.runtime.DisposableEffect(window) {
+                val undo = com.tmplayer.desktop.os.WindowKeyFocus.install(window)
+                PlayerKeyRoute.textInput = { com.tmplayer.desktop.os.WindowKeyFocus.textInputActive(window) }
+                onDispose {
+                    undo()
+                    PlayerKeyRoute.textInput = { false }
+                }
+            }
             val native = remember(window) { NativeFullscreen(window) }
             LaunchedEffect(fullscreen) {
                 if (native.set(fullscreen)) return@LaunchedEffect
@@ -159,6 +187,11 @@ fun main(argv: Array<String>) {
                     while (!e.state.value.opened) delay(20)
                     val wait = ms - (System.currentTimeMillis() - t0)
                     if (wait > 0) delay(wait)
+                }
+                if (stereo != null) {
+                    at(300)
+                    e.setStereo3d(stereo)
+                    println("dev: stereo $stereo")
                 }
                 if (sub != null) {
                     at(500)
@@ -256,6 +289,8 @@ private fun pressKey(spec: String) {
     val code = when (val name = parts.last()) {
         "left" -> java.awt.event.KeyEvent.VK_LEFT
         "right" -> java.awt.event.KeyEvent.VK_RIGHT
+        "up" -> java.awt.event.KeyEvent.VK_UP
+        "down" -> java.awt.event.KeyEvent.VK_DOWN
         "space" -> java.awt.event.KeyEvent.VK_SPACE
         "slash", "?" -> java.awt.event.KeyEvent.VK_SLASH
         else -> java.awt.event.KeyEvent.getExtendedKeyCodeForChar(name.first().code)

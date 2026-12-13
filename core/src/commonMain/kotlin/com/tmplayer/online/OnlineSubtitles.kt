@@ -48,6 +48,10 @@ class OnlineSubtitles(
     http: HttpTransport = UrlConnectionTransport,
     private val now: () -> Long = System::currentTimeMillis,
     private val sleep: suspend (Long) -> Unit = { delay(it) },
+    /** The build's key for TMPlayer's subtitle gateway; blank and MSone is not offered at all. */
+    msoneKey: String = "",
+    /** Which subtitle was picked for which video (HX25); null where nothing is remembered (tests, a build without it). */
+    val picks: SubtitlePicks? = null,
 ) {
     private val userAgent = "TMPlayer v$appVersion"
     private val api = OpenSubtitlesApi(
@@ -58,6 +62,33 @@ class OnlineSubtitles(
         loginLimiter = RateLimiter(1_000, now, sleep),
     )
     private val subdl = SubdlApi(http, RateLimiter(200, now, sleep), userAgent)
+    private val msone = MsoneApi(http, RateLimiter(500, now, sleep), userAgent, msoneKey)
+    private val submaker = SubMakerApi(http, RateLimiter(500, now, sleep), userAgent)
+
+    /** The SubMaker translations running now, one per language and video; see [SubMakerJobs]. */
+    val translations = SubMakerJobs(SubMakerTranslator(submaker, sleep), now = now)
+
+    init {
+        // The viewer's address is a secret: from the first moment it is kept out of logs and reports.
+        SubMakerSecret.register(store.now.submakerBase)
+    }
+
+    /** What the screens keep of one list answer, so reopening the picker does not ask again within [SUBMAKER_LIST_MS]. */
+    private class KeptList(val key: String, val at: Long, val hits: List<SubtitleHit>)
+
+    @Volatile
+    private var submakerKept: KeptList? = null
+
+    /** Whether this build can reach MSone at all: it has the gateway's key. */
+    val msoneInBuild: Boolean = msoneKey.isNotBlank()
+
+    /** Whether the screens offer MSone: a build with the key, and not hidden on this device. */
+    val msoneShown: Boolean get() = msoneInBuild && store.now.msoneShown
+    private val msoneLock = Mutex()
+
+    /** When the last MSone check failed, so a gateway that is down is asked once a minute, not on every open. */
+    @Volatile
+    private var msoneFailedAt = 0L
     private val locks = HashMap<String, Mutex>()
 
     /** A short, one way fingerprint of the key, which is all [OnlineAccount.rejectedKey] keeps. */
@@ -113,7 +144,7 @@ class OnlineSubtitles(
     /** Ends the session here and, as a courtesy, at OpenSubtitles. Never fails from the viewer's side. */
     suspend fun signOut() {
         val a = store.now
-        if (a.signedIn && !keyRefused(a)) runCatching { api.logout(a.token, a.host) }
+        if (a.signedIn && !keyRefused(a)) { val _ = runCatching { api.logout(a.token, a.host) } }
         store.update {
             it.copy(username = "", token = "", host = OpenSubtitlesApi.DEFAULT_HOST, allowed = 0, remaining = -1, resetAt = 0, expired = false)
         }
@@ -121,7 +152,72 @@ class OnlineSubtitles(
 
     fun setIncludeMachine(value: Boolean) = store.update { it.copy(includeMachine = value) }
 
-    fun setSubdlKey(key: String) = store.update { it.copy(subdlKey = key.trim(), subdlRefused = false) }
+    /** Settings' "Find subtitles for me" (U5): off by default, and a viewer's own choice to turn on. */
+    fun setSuggest(value: Boolean) = store.update { it.copy(suggest = value) }
+
+    /**
+     * Keeps [key] as the viewer's SubDL key. The word `msone` is not a key: it hides MSone's search
+     * on this device, or shows it again, and the answer is whether MSone is now shown; null for an
+     * ordinary key.
+     */
+    fun setSubdlKey(key: String): Boolean? {
+        if (key.trim().equals(MSONE_CODE, ignoreCase = true)) {
+            val shown = !store.now.msoneShown
+            store.update { it.copy(msoneShown = shown) }
+            return shown
+        }
+        store.update { it.copy(subdlKey = key.trim(), subdlRefused = false) }
+        return null
+    }
+
+    // ---- SubMaker settings ------------------------------------------------------------------
+
+    /** Whether the viewer has set an address for their own SubMaker. */
+    val submakerOn: Boolean get() = store.now.submakerBase.isNotBlank()
+
+    /** What saving the viewer's SubMaker address came to. */
+    enum class SubMakerSet { Saved, Cleared, Invalid }
+
+    /**
+     * Keeps what the viewer pasted as their SubMaker address: a manifest address (`https://` or
+     * `stremio://`), stored as its base. Blank removes it. An address that is not one is
+     * [SubMakerSet.Invalid] and changes nothing. A changed address ends the translations running
+     * and forgets the list kept for the old one.
+     */
+    fun setSubMakerUrl(input: String): SubMakerSet {
+        if (input.isBlank()) {
+            applySubMaker("")
+            return SubMakerSet.Cleared
+        }
+        val base = SubMakerUrl.normalize(input) ?: return SubMakerSet.Invalid
+        applySubMaker(base)
+        return SubMakerSet.Saved
+    }
+
+    private fun applySubMaker(base: String) {
+        if (base == store.now.submakerBase) return
+        SubMakerSecret.register(base)
+        translations.cancelAll()
+        submakerKept = null
+        store.update { it.copy(submakerBase = base) }
+    }
+
+    /** Asks the addon's manifest whether the saved address is one that serves subtitles: null when it is, else why not. */
+    suspend fun checkSubMaker(): SubtitleNotice? {
+        val base = store.now.submakerBase.ifBlank { return SubtitleNotice.SubMakerOff }
+        return when (val answer = submaker.check(base)) {
+            is SubMakerApi.Answer.Ok -> if (answer.value) null else SubtitleNotice.SubMakerRejected
+            is SubMakerApi.Answer.Failed -> submakerNotice(answer.failure)
+        }
+    }
+
+    /** Whether the viewer already agreed to spend their AI quota on a translation into [language]. */
+    fun submakerAsked(language: String): Boolean = language.trim().lowercase(Locale.ROOT) in store.now.submakerAsked
+
+    fun markSubMakerAsked(language: String) {
+        val name = language.trim().lowercase(Locale.ROOT).take(60).takeIf { it.isNotEmpty() } ?: return
+        store.update { it.copy(submakerAsked = it.submakerAsked + name) }
+    }
 
     /** What Settings says under "Online subtitles". */
     fun status(a: OnlineAccount = store.now): OnlineStatus = when {
@@ -287,6 +383,67 @@ class OnlineSubtitles(
         return when (hit.provider) {
             SubtitleProvider.OpenSubtitles -> downloadOpenSubtitles(hit)
             SubtitleProvider.Subdl -> downloadSubdl(hit, target)
+            SubtitleProvider.Msone -> downloadMsone(hit, target)
+            SubtitleProvider.SubMaker -> downloadSubMaker(hit)
+        }
+    }
+
+    /** What opening a video finds of its remembered subtitle ([restorePick]). */
+    sealed interface Restored {
+        /** Nothing is remembered for this video. */
+        data object None : Restored
+
+        /** The viewer turned subtitles off for this video. */
+        data object Off : Restored
+
+        /** The remembered subtitle, ready to lay over the video; [fromDevice] when no download was needed. */
+        data class Ready(val file: java.io.File, val label: String, val fromDevice: Boolean) : Restored
+
+        /** Remembered but not to be had now: [notice] says why when there is a sentence for it (null: not asked, offline mode). */
+        data class Missing(val hit: SubtitleHit, val notice: SubtitleNotice?) : Restored
+    }
+
+    /** Remembers [hit], downloaded as [file], for the video under [keys]; the file itself is kept apart from the cache. */
+    fun rememberPick(keys: List<String>, hit: SubtitleHit, file: java.io.File?) {
+        runCatching { picks?.remember(keys, hit, file) }
+            .onFailure { com.tmplayer.platform.Logger.w("OnlineSubtitles", "pick not kept: ${it.message}") }
+    }
+
+    /** Remembers that subtitles are off for the video under [keys]. */
+    fun rememberOff(keys: List<String>) {
+        val _ = runCatching { picks?.rememberOff(keys) }
+    }
+
+    /** The viewer chose another subtitle (an embedded track, a file of their own): whatever was remembered for the video no longer stands. */
+    fun forgetPick(keys: List<String>) {
+        val _ = runCatching { picks?.forget(keys) }
+    }
+
+    /** The viewer chose a track again: an "Off" kept for the video no longer stands. */
+    fun clearOff(keys: List<String>) {
+        val _ = runCatching { picks?.clearOff(keys) }
+    }
+
+    /**
+     * The subtitle remembered for the video, in the order that spends least: the cache's file
+     * (the same download costs nothing), else the pick's own copy, else, when [allowDownload],
+     * the download again once (the quota and key rules are the ordinary ones, and a blocked
+     * download is [Restored.Missing] with its sentence rather than an attempt). Never throws.
+     */
+    suspend fun restorePick(keys: List<String>, target: SubtitleTarget? = null, allowDownload: Boolean = true): Restored {
+        val pick = runCatching { picks?.recall(keys) }.getOrNull() ?: return Restored.None
+        val hit = pick.hit ?: return Restored.Off
+        cache.file(hit.provider, hit.id)?.let { return Restored.Ready(it, label(hit), fromDevice = true) }
+        pick.kept?.let { return Restored.Ready(it, label(hit), fromDevice = true) }
+        if (!allowDownload) return Restored.Missing(hit, null)
+        blockedFor(hit)?.let { return Restored.Missing(hit, it) }
+        return when (val done = runCatching { download(hit, target) }.getOrNull()) {
+            is DownloadResult.Done -> {
+                rememberPick(keys, hit, done.file)
+                Restored.Ready(done.file, done.label, fromDevice = false)
+            }
+            is DownloadResult.Failed -> Restored.Missing(hit, done.notice)
+            null -> Restored.Missing(hit, SubtitleNotice.Offline)
         }
     }
 
@@ -297,6 +454,13 @@ class OnlineSubtitles(
      * The lists grey out what this names, and say why above them.
      */
     fun blockedFor(hit: SubtitleHit, a: OnlineAccount = store.now): SubtitleNotice? {
+        if (hit.provider == SubtitleProvider.Msone) {
+            return SubtitleNotice.MsoneOff(a.msoneState, a.msone.message)
+                .takeIf { a.msoneState != MsoneState.On && cache.file(hit.provider, hit.id) == null }
+        }
+        if (hit.provider == SubtitleProvider.SubMaker) {
+            return SubtitleNotice.SubMakerOff.takeIf { a.submakerBase.isBlank() && cache.file(hit.provider, hit.id) == null }
+        }
         if (hit.provider != SubtitleProvider.OpenSubtitles || cache.file(hit.provider, hit.id) != null) return null
         if (keyRefused(a)) return SubtitleNotice.Unavailable
         return downloadBlock(a)
@@ -317,7 +481,7 @@ class OnlineSubtitles(
                     )
                 }
                 when (val body = api.fetch(link.url)) {
-                    is Reply.Ok -> save(hit, SubtitleText.from(body.value, link.fileName.ifBlank { hit.fileName }))
+                    is Reply.Ok -> save(hit, SubtitleText.from(body.value, link.fileName.ifBlank { hit.fileName }, language = hit.language))
                     else -> DownloadResult.Failed(SubtitleNotice.Offline)
                 }
             }
@@ -358,7 +522,7 @@ class OnlineSubtitles(
                     )
                 }
                 when (val body = api.fetch(link.url)) {
-                    is Reply.Ok -> save(hit, SubtitleText.from(body.value, link.fileName.ifBlank { hit.fileName }))
+                    is Reply.Ok -> save(hit, SubtitleText.from(body.value, link.fileName.ifBlank { hit.fileName }, language = hit.language))
                     else -> DownloadResult.Failed(SubtitleNotice.Offline)
                 }
             }
@@ -381,15 +545,251 @@ class OnlineSubtitles(
     private suspend fun downloadSubdl(hit: SubtitleHit, target: SubtitleTarget?): DownloadResult {
         val parsed = target?.let { MediaName.parse(it.fileName, it.caption) }
         return when (val body = withBackoff { subdl.fetch(hit.id) }) {
-            is Reply.Ok -> save(hit, SubtitleText.from(body.value, hit.fileName, parsed?.season, parsed?.episode))
+            is Reply.Ok -> save(hit, SubtitleText.from(body.value, hit.fileName, parsed?.season, parsed?.episode, hit.language))
             is Reply.Throttled -> DownloadResult.Failed(SubtitleNotice.Busy)
             else -> DownloadResult.Failed(SubtitleNotice.Offline)
         }
     }
 
-    private fun save(hit: SubtitleHit, text: SubtitleText.Text?): DownloadResult {
+    private fun save(hit: SubtitleHit, text: SubtitleText.Text?, key: String = hit.id): DownloadResult {
         if (text == null) return DownloadResult.Failed(SubtitleNotice.Unreadable)
-        return DownloadResult.Done(cache.putFile(hit.provider, hit.id, text), label(hit), fromCache = false)
+        // A full disk or a folder gone is a failed download (HX10), not an exception for the picker.
+        val file = runCatching { cache.putFile(hit.provider, key, text) }
+            .onFailure { com.tmplayer.platform.Logger.w("OnlineSubtitles", "subtitle not saved: ${it.message}") }
+            .getOrNull() ?: return DownloadResult.Failed(SubtitleNotice.Unreadable)
+        return DownloadResult.Done(file, label(hit), fromCache = false)
+    }
+
+    // ---- MSone -----------------------------------------------------------------------------
+
+    /**
+     * MSone's state at the gateway, asked at most every [MSONE_CHECK_MS] (or a minute after a
+     * [force]d check, the "Check again" button). A check that fails changes nothing: the last
+     * answer stays, so `stopped` is never lost to a bad connection, and a device that never had an
+     * answer stays [MsoneState.Unknown]. Turning `stopped` deletes the MSone subtitles kept here;
+     * `paused` keeps them for watching offline.
+     */
+    suspend fun msoneStatus(force: Boolean = false): MsoneStatus = msoneLock.withLock {
+        val a = store.now
+        val t = now()
+        val age = t - a.msoneCheckedAt
+        val due = a.msoneCheckedAt == 0L || age !in 0 until MSONE_CHECK_MS || (force && age !in 0 until MSONE_FORCE_MS)
+        val failedRecently = t - msoneFailedAt in 0 until MSONE_FORCE_MS
+        if (!due || failedRecently) return@withLock a.msone
+        when (val answer = msone.health()) {
+            is MsoneApi.Answer.Ok -> {
+                msoneFailedAt = 0
+                setMsone(answer.value.state, answer.value.message)
+            }
+            is MsoneApi.Answer.Failed -> msoneFailedAt = t
+        }
+        store.now.msone
+    }
+
+    /** Keeps what the gateway said, and acts on a stop. */
+    private fun setMsone(state: MsoneState, message: String?) {
+        store.update { it.copy(msoneState = state, msoneMessage = message.orEmpty(), msoneCheckedAt = now()) }
+        if (state == MsoneState.Stopped) {
+            runCatching { cache.purgeFiles(SubtitleProvider.Msone) }
+                .onFailure { Logger.w(TAG, "MSone subtitles not deleted: ${it.message}") }
+        }
+    }
+
+    /**
+     * MSone's subtitles for [target], searched by its IMDb id when known, else by title, year,
+     * season and episode. Only answers while the gateway says MSone is on; otherwise the
+     * [SubtitleNotice.MsoneOff] the picker shows where the results would be, with the subtitles
+     * already downloaded from a paused MSone still listed.
+     */
+    suspend fun searchMsone(target: SubtitleTarget): SearchResult {
+        val status = msoneStatus()
+        val parsed = MediaName.parse(target.fileName, target.caption)
+        val query = msoneQuery(target)
+        val key = msoneSearchKey(query)
+        if (status.state != MsoneState.On) {
+            val kept = if (status.state == MsoneState.Paused) {
+                cache.search(key).orEmpty().filter { cache.file(it.provider, it.id) != null }
+            } else {
+                emptyList()
+            }
+            return SearchResult(kept, SubtitleNotice.MsoneOff(status.state, status.message), fromCache = kept.isNotEmpty())
+        }
+        if (query.imdb == null && query.tmdb == null && query.title == null) return SearchResult(emptyList(), SubtitleNotice.MsoneTooShort)
+        cache.search(key)?.takeIf { it.isNotEmpty() }?.let { return SearchResult(rankMsone(it, parsed), fromCache = true) }
+        return when (val answer = msone.search(query)) {
+            is MsoneApi.Answer.Ok -> {
+                // An empty answer is not kept: MSone's volunteers may finish this one tomorrow.
+                if (answer.value.isNotEmpty()) cache.putSearch(key, answer.value)
+                SearchResult(rankMsone(answer.value, parsed))
+            }
+            is MsoneApi.Answer.Failed -> SearchResult(emptyList(), msoneNotice(answer.failure))
+        }
+    }
+
+    private fun msoneQuery(target: SubtitleTarget): MsoneApi.Query {
+        val parsed = MediaName.parse(target.fileName, target.caption)
+        return MsoneApi.Query(
+            imdb = target.imdb,
+            tmdb = target.tmdb,
+            title = parsed.title.trim().takeIf { it.length >= MIN_QUERY },
+            year = parsed.year,
+            season = parsed.season,
+            episode = parsed.episode,
+        )
+    }
+
+    private fun msoneSearchKey(query: MsoneApi.Query): String =
+        "msone|${query.imdb ?: query.tmdb?.let { "tmdb$it" } ?: query.title?.lowercase(Locale.ROOT)}|${query.year}|${query.season}|${query.episode}"
+
+    /** The right episode first, then the right year, then the order MSone gave. */
+    private fun rankMsone(hits: List<SubtitleHit>, parsed: ParsedName): List<SubtitleHit> =
+        hits.sortedWith(
+            compareByDescending<SubtitleHit> { parsed.episode != null && it.featureEpisode == parsed.episode && (it.featureSeason == null || it.featureSeason == parsed.season) }
+                .thenByDescending { parsed.year != null && it.featureYear == parsed.year },
+        )
+
+    private fun msoneNotice(failure: MsoneApi.Failure): SubtitleNotice = when (failure) {
+        is MsoneApi.Failure.State -> {
+            setMsone(failure.state, failure.message)
+            SubtitleNotice.MsoneOff(failure.state, failure.message)
+        }
+        MsoneApi.Failure.BadQuery -> SubtitleNotice.MsoneTooShort
+        // Not kept as the state: the next /health says on again, and a newer build has a new key.
+        MsoneApi.Failure.Refused -> SubtitleNotice.MsoneOff(MsoneState.Off)
+        MsoneApi.Failure.Gone -> SubtitleNotice.MsoneGone
+        is MsoneApi.Failure.Busy -> SubtitleNotice.MsoneBusy
+        MsoneApi.Failure.Offline -> SubtitleNotice.Offline
+    }
+
+    /**
+     * One MSone subtitle, a single file per video or episode from MSone's own link. The download
+     * is what MSone counts, so it is made once and then kept on the device.
+     */
+    private suspend fun downloadMsone(hit: SubtitleHit, target: SubtitleTarget?): DownloadResult {
+        val a = store.now
+        if (a.msoneState != MsoneState.On) return DownloadResult.Failed(SubtitleNotice.MsoneOff(a.msoneState, a.msone.message))
+        return when (val answer = msone.fetch(hit, SubtitleText.MAX_BYTES)) {
+            is MsoneApi.Answer.Ok -> {
+                // MSone's links end in a query (`?wpdmdl=`), so the name the gateway gave comes first.
+                val name = hit.fileName.ifBlank { hit.link.substringBefore('?').substringAfterLast('/') }
+                val text = SubtitleText.from(answer.value, name.ifBlank { "msone.srt" }, language = hit.language)
+                save(hit, text, hit.id)
+            }
+            is MsoneApi.Answer.Failed -> {
+                // A link MSone stopped honouring: forget the kept search, so the next one asks afresh.
+                if (answer.failure == MsoneApi.Failure.Gone && target != null) cache.removeSearch(msoneSearchKey(msoneQuery(target)))
+                DownloadResult.Failed(msoneNotice(answer.failure))
+            }
+        }
+    }
+
+    // ---- SubMaker --------------------------------------------------------------------------
+
+    /**
+     * What the viewer's own SubMaker lists for [target], found by its IMDb id: a movie as
+     * `movie/tt...`, an episode as `series/tt...:season:episode`. Ready subtitles come first, in
+     * the languages wanted, then the "Make <Language>" entries ([SubtitleHit.translateTo]), which
+     * are AI translations to run on the viewer's own key ([translate]). The answer is kept for a
+     * few minutes only and in memory: its addresses hold the viewer's secret.
+     */
+    suspend fun searchSubMaker(target: SubtitleTarget): SearchResult {
+        val base = store.now.submakerBase.ifBlank { return SearchResult(emptyList(), SubtitleNotice.SubMakerOff) }
+        val imdb = target.imdb?.trim()?.lowercase(Locale.ROOT)?.takeIf { SUBMAKER_IMDB.matches(it) }
+            ?: return SearchResult(emptyList(), SubtitleNotice.SubMakerNoId)
+        val parsed = MediaName.parse(target.fileName, target.caption)
+        val series = parsed.episode != null
+        val type = if (series) "series" else "movie"
+        val id = if (series) "$imdb:${parsed.season ?: 1}:${parsed.episode}" else imdb
+        val key = "$type/$id"
+        submakerKept?.takeIf { it.key == key && now() - it.at in 0 until SUBMAKER_LIST_MS }?.let { return SearchResult(it.hits, fromCache = true) }
+        return when (val answer = submaker.list(base, type, id)) {
+            is SubMakerApi.Answer.Failed -> SearchResult(emptyList(), submakerNotice(answer.failure))
+            is SubMakerApi.Answer.Ok -> {
+                val languages = target.languages.mapNotNull(::iso1).distinct().ifEmpty { listOf("en") }
+                val hits = rankSubMaker(answer.value.map(::submakerHit), languages)
+                if (hits.isNotEmpty()) submakerKept = KeptList(key, now(), hits)
+                SearchResult(hits, SubtitleNotice.SubMakerNoResults.takeIf { hits.isEmpty() })
+            }
+        }
+    }
+
+    private fun submakerHit(entry: SubMakerApi.Entry): SubtitleHit {
+        val make = entry.translateTo
+        return SubtitleHit(
+            provider = SubtitleProvider.SubMaker,
+            // The id keeps the file apart in the cache: the addon's own ids are not promised to be unique.
+            id = entry.id.take(100) + "|" + sha(entry.url).take(12),
+            language = if (make == null) entry.lang else "",
+            release = entry.label.ifBlank { entry.lang },
+            fileName = entry.label,
+            link = entry.url,
+            translateTo = make.orEmpty(),
+        )
+    }
+
+    /** Ready subtitles in the order of the languages wanted, then the translations to run, wanted languages first. */
+    private fun rankSubMaker(hits: List<SubtitleHit>, languages: List<String>): List<SubtitleHit> {
+        val order = languages.withIndex().associate { (i, code) -> code to i }
+        val names = languages.associateWith { Locale.forLanguageTag(it).getDisplayLanguage(Locale.ENGLISH).lowercase(Locale.ROOT) }
+        fun rank(hit: SubtitleHit): Int {
+            if (hit.translateTo.isEmpty()) return order[iso1(hit.language)] ?: order.size
+            val wanted = names.entries.firstOrNull { it.value == hit.translateTo.lowercase(Locale.ROOT) }?.key
+            return order.size + 1 + (wanted?.let { order[it] } ?: order.size)
+        }
+        return hits.sortedBy(::rank)
+    }
+
+    private suspend fun downloadSubMaker(hit: SubtitleHit): DownloadResult {
+        // A translation is a job, not a download: [translate] runs it.
+        if (hit.translateTo.isNotEmpty() || hit.link.isBlank()) return DownloadResult.Failed(SubtitleNotice.SubMakerOff)
+        if (store.now.submakerBase.isBlank()) return DownloadResult.Failed(SubtitleNotice.SubMakerOff)
+        return when (val answer = submaker.fetch(hit.link)) {
+            is SubMakerApi.Answer.Ok -> save(hit, SubtitleText.from(answer.value, hit.fileName.ifBlank { "subtitle.srt" }, language = hit.language))
+            is SubMakerApi.Answer.Failed -> DownloadResult.Failed(submakerNotice(answer.failure))
+        }
+    }
+
+    private fun submakerNotice(failure: SubMakerApi.Failure): SubtitleNotice = when (failure) {
+        is SubMakerApi.Failure.Busy -> SubtitleNotice.SubMakerBusy
+        SubMakerApi.Failure.Rejected -> SubtitleNotice.SubMakerRejected
+        SubMakerApi.Failure.Offline -> SubtitleNotice.Offline
+        SubMakerApi.Failure.Unreadable -> SubtitleNotice.Unreadable
+    }
+
+    /** The job key for a translation of [hit] on the video [video] (its hash or name). */
+    fun translationKey(video: String, hit: SubtitleHit): String = SubMakerJobs.keyOf(video, hit.translateTo)
+
+    /** The video part of every job key, for [SubMakerJobs.cancelVideo]. */
+    fun translationPrefix(video: String): String = SubMakerJobs.keyOf(video, "")
+
+    /**
+     * Runs the translation behind a "Make <Language>" [hit] as a background job (the player and the
+     * picker carry on) unless one runs for it already (false). A translation finished before for
+     * this very entry is laid over the video at once. [onTrack] is told of each file to load over
+     * the video, in place of the last one, [final] at the end; it may run on a background thread.
+     */
+    fun translate(video: String, hit: SubtitleHit, endMs: Long?, onTrack: (File, Boolean) -> Unit): Boolean {
+        if (hit.translateTo.isEmpty() || hit.link.isBlank() || store.now.submakerBase.isBlank()) return false
+        val key = translationKey(video, hit)
+        cache.file(hit.provider, hit.id)?.let {
+            translations.finished(key, SubMakerApi.cueCount(runCatching { it.readText() }.getOrDefault("")))
+            onTrack(it, true)
+            return true
+        }
+        return translations.start(
+            key = key,
+            url = hit.link,
+            endMs = endMs,
+            write = { srt, final ->
+                runCatching {
+                    // The half translation lives under its own name, so a stopped job never leaves it as the finished one.
+                    val file = cache.putFile(hit.provider, if (final) hit.id else hit.id + PART, SubtitleText.Text("srt", srt))
+                    if (final) cache.removeFile(hit.provider, hit.id + PART)
+                    file
+                }.onFailure { Logger.w(TAG, "translation not saved: ${it.javaClass.simpleName}") }.getOrNull()
+            },
+            onTrack = onTrack,
+        )
     }
 
     // ---- shared ----------------------------------------------------------------------------
@@ -492,6 +892,9 @@ class OnlineSubtitles(
         return call()
     }
 
+    private fun sha(text: String): String = MessageDigest.getInstance("SHA-256")
+        .digest(text.toByteArray()).joinToString("") { "%02x".format(it) }
+
     private fun refuseKey() {
         Logger.w(TAG, "OpenSubtitles refused the app key; online subtitles are off until it changes")
         store.update { it.copy(rejectedKey = keyPrint, rejectedAt = now()) }
@@ -514,6 +917,18 @@ class OnlineSubtitles(
         /** The shortest title OpenSubtitles accepts as a query. */
         internal const val MIN_QUERY = 3
 
+        /** What typed as the SubDL key shows or hides MSone's search instead. */
+        private const val MSONE_CODE = "msone"
+
+        /** How often MSone's state is asked at most, and how soon a manual "Check again" may ask again. */
+        const val MSONE_CHECK_MS = 6 * 60 * 60 * 1000L
+        const val MSONE_FORCE_MS = 60 * 1000L
+
+        /** How long a SubMaker list is kept in memory, and the name of a half translation in the cache. */
+        private const val SUBMAKER_LIST_MS = 5 * 60 * 1000L
+        private const val PART = "~part"
+        private val SUBMAKER_IMDB = Regex("""tt\d{5,10}""")
+
         /** How long a refused key keeps the feature off before one more try. */
         const val REFUSED_RETRY_MS = SubtitleCache.DAY_MS
 
@@ -526,7 +941,7 @@ class OnlineSubtitles(
 
         /** The track name a downloaded subtitle gets: its language and where it came from. */
         fun label(hit: SubtitleHit): String =
-            L.onlineTrackLabel(languageName(hit.language), hit.provider.label)
+            L.onlineTrackLabel(hit.translateTo.ifEmpty { languageName(hit.language) }, hit.provider.label)
 
         fun languageName(code: String): String =
             Translator.messages.formatter.trackLanguage(code) ?: code.ifBlank { L.onlineUnknownLanguage }

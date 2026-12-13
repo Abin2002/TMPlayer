@@ -1,7 +1,6 @@
 package com.tmplayer.ui.theme
 
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.foundation.border
 import com.tmplayer.data.Accent
 import androidx.compose.runtime.getValue
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -16,10 +15,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import com.tmplayer.ui.i18n.ProvideStrings
 import androidx.compose.runtime.staticCompositionLocalOf
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -33,6 +31,9 @@ import androidx.compose.ui.unit.sp
 
 /** Amber: worth noticing, nothing has gone wrong. A newer version being out is the whole use. */
 val Caution = Color(0xFFF5A524)
+
+/** Green: it worked (a toast's tick). The light theme takes it several tones down, as [Caution]. */
+val Success = Color(0xFF3DD68C)
 
 /**
  * Red: something failed, or the press about to happen cannot be taken back.
@@ -115,22 +116,6 @@ val LocalDarkTheme = staticCompositionLocalOf { true }
  * the few things that paint the ground themselves rather than read the scheme, such as the loader.
  */
 val LocalPureBlack = staticCompositionLocalOf { false }
-
-/**
- * A ring around whatever the remote is on, for the theme where the fill alone is not enough.
- *
- * In daylight [Tone.focusFill] is a pale blue, a 1.24:1 step on near-white and well under the 3:1
- * a control is meant to stand out by, so an outline in the accent carries the signal the fill
- * cannot. In the dark theme the fill is already a bright block against a near-black screen, and a
- * ring in the same colour would be invisible, so there is none.
- */
-@Composable
-fun Modifier.focusRing(focused: Boolean, shape: Shape): Modifier =
-    if (focused && FocusVisibility.visible && !LocalDarkTheme.current) {
-        border(width = Focus.Ring, color = Tone.accent, shape = shape)
-    } else {
-        this
-    }
 
 /** The app's palette as complete Material 3 schemes, one per mode. */
 object TmSchemes {
@@ -292,7 +277,7 @@ fun ColorScheme.withAccent(accent: Accent, dark: Boolean): ColorScheme {
 object TmAccents {
 
     fun roles(accent: Accent, dark: Boolean): AccentRoles? = when (accent) {
-        Accent.Telegram -> null
+        Accent.Telegram, Accent.Custom -> null
         else -> (if (dark) darkRoles else lightRoles).getValue(accent)
     }
 
@@ -495,10 +480,17 @@ fun TmMaterialTheme(
     black: Boolean = false,
     /** The accent colour, Telegram blue unless the viewer picked another. */
     accent: Accent = Accent.Default,
-    scheme: ColorScheme = animateAccentRoles(TmSchemes.of(dark, black, accent)),
+    /** The viewer's own colour as ARGB, used when [accent] is [Accent.Custom]. */
+    customAccent: Int? = null,
+    /** Second lines and edges brought forward ([highContrast]). */
+    highContrast: Boolean = false,
+    typeface: com.tmplayer.data.AppTypeface = com.tmplayer.data.AppTypeface.Default,
+    scheme: ColorScheme = animateAccentRoles(
+        TmSchemes.of(dark, black, accent).withCustomAccent(accent, customAccent, dark).highContrast(highContrast),
+    ),
     content: @Composable () -> Unit,
 ) {
-    MaterialTheme(colorScheme = scheme, shapes = TmShapes, typography = TmTouchTypography) {
+    MaterialTheme(colorScheme = scheme, shapes = TmShapes, typography = TmTouchTypography.withFamily(typeface.family())) {
         CompositionLocalProvider(
             LocalContentColor provides scheme.onSurface,
             LocalDarkTheme provides dark,

@@ -1,8 +1,15 @@
 package com.tmplayer.desktop.ui
 
+import androidx.compose.ui.semantics.Role
+import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.runtime.SideEffect
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.layout.size
+import com.tmplayer.ui.components.edgeFade
 import com.tmplayer.ui.browse.ChatFilter
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.VerticalScrollbar
@@ -48,10 +55,10 @@ import com.tmplayer.ui.icons.TmIcons
 import com.tmplayer.ui.theme.Focus
 import com.tmplayer.ui.theme.FocusVisibility
 import com.tmplayer.ui.components.ScrollToTop
+import com.tmplayer.ui.components.FastScroller
 import com.tmplayer.ui.components.TmDropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -78,15 +85,11 @@ import androidx.compose.ui.input.pointer.onPointerEvent
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.tmplayer.data.ChatSummary
-import com.tmplayer.data.Td
 import com.tmplayer.ui.browse.BrowseSection
 import com.tmplayer.ui.browse.BrowseTab
 import com.tmplayer.ui.browse.ChatListViewModel
-import com.tmplayer.ui.browse.browseSections
-import com.tmplayer.ui.browse.ChatPageChip
-import com.tmplayer.ui.browse.chatPageChips
-import com.tmplayer.ui.browse.isSelected
 import com.tmplayer.ui.browse.filterChats
+import com.tmplayer.ui.browse.isSelected
 import com.tmplayer.ui.components.rememberToast
 import com.tmplayer.ui.components.pressScale
 import com.tmplayer.ui.theme.Avatar
@@ -94,8 +97,9 @@ import com.tmplayer.ui.theme.Tone
 import kotlinx.coroutines.launch
 
 /**
- * The chat list: the shared [ChatListViewModel], the Chats filter chips (the order, then All,
- * Unread, Channels, Groups, People and Archived, the same [ChatFilter]s as the phone and the TV),
+ * The chat list: the shared [ChatListViewModel], the Chats filter chips (the order, then All, the
+ * viewer's Telegram folders, Unread, Channels, Groups, People and Archived, the same
+ * [com.tmplayer.ui.browse.chatPageChips] as the phone and the TV),
  * and a search that ranks with the same fuzzy matcher. In a narrow window, which has no side bar,
  * a second row above picks Chats, Saved Messages or a folder. With [favouritesOnly] it is the
  * Favourites page: the starred chats and no chips.
@@ -109,42 +113,64 @@ fun ChatsPage(
     val s = LocalStrings.current
     val ui by model.state.collectAsState()
     val favourites by state.settings.favorites.collectAsState(initial = emptySet())
-    val folders by Td.folders.collectAsState()
+    // "All chats" on (HX86): the row menu offers turning it off where Remove would be.
+    val addedChoice by com.tmplayer.data.AddedChats.choice.collectAsState()
     var query by rememberSaveable(favouritesOnly) { mutableStateOf("") }
     val toast = rememberToast()
+    val undoToast = com.tmplayer.ui.components.rememberActionToast()
     val scope = rememberCoroutineScope()
     val listState = if (favouritesOnly) androidx.compose.foundation.lazy.rememberLazyListState() else state.chatListState
-    val nav = rememberKeyboardNav(remember(listState) { ListSurface(listState) })
+    val gridState = if (favouritesOnly) androidx.compose.foundation.lazy.grid.rememberLazyGridState() else state.chatGridState
+    val surface = remember(listState, gridState) { SwitchingSurface(ListSurface(listState), GridSurface(gridState, { 0 }, { Int.MAX_VALUE })) }
+    val nav = rememberKeyboardNav(surface)
     // Back from a chat, the keyboard carries on from that chat's row rather than from nowhere.
     var refocus by remember { mutableStateOf(state.takeChatToRefocus()) }
 
+    // The folder chip chosen, while Telegram still has that folder; its members are read while it shows.
+    val folders by com.tmplayer.data.Td.folders.collectAsState()
+    val folderStatus by model.folderStatus.collectAsState()
+    val chatFolder = if (favouritesOnly) null else com.tmplayer.ui.browse.ChatPageChoice(folder = state.chatFolder).folderIn(folders)
+    com.tmplayer.ui.browse.ChatPageFolderReads(chatFolder != null, folders.map { it.id }) { wanted ->
+        if (wanted) model.wantFolders(com.tmplayer.ui.browse.FolderReader.ChatsPage) else model.unwantFolders(com.tmplayer.ui.browse.FolderReader.ChatsPage)
+    }
+
     // Home, History and Favourites have pages of their own.
-    // Telegram's own folder tab bar (All chats where Telegram puts it, then each folder in
-    // Telegram's order), then the filters no folder already is: one row the Chats page and every
-    // folder page share.
-    val mainListPosition by Td.mainListPosition.collectAsState()
-    val chips = remember(folders, mainListPosition) { chatPageChips(folders, mainListPosition) }
     val section = if (favouritesOnly) {
         BrowseSection.of(BrowseTab.Favorites)
     } else {
         state.chatSection
     }
 
-    Column(Modifier.fillMaxSize()) {
-        // The phone pulls the list down to refresh it; here F5, Ctrl+R and the small button do.
-        val spin = com.tmplayer.ui.components.rememberRefreshSpin()
-        val refreshing by model.refreshing.collectAsState()
-        val refresh = {
-            spin.kick()
+    // F5, Ctrl+R and the account menu's Refresh are one asked refresh (WP-40): a second press while it
+    // runs is ignored, a flood wait is the line's countdown, and the line over the page's foot says it
+    // runs or ended (LS-20).
+    val refreshing by model.refreshing.collectAsState()
+    val asked = com.tmplayer.ui.components.rememberAskedRefresh(refreshing)
+    val refreshChats: () -> Unit = {
+        asked.ask {
             val waiting = model.refreshUnlessRateLimited()
             if (waiting > 0) toast(s.chatsRefreshWait(waiting))
         }
-        RegisterRefresh(state, refresh)
+    }
+    Box(Modifier.fillMaxSize()) {
+    Column(Modifier.fillMaxSize()) {
+        // The chat list keeps itself live on its own (HX44): titles, photos, order, unread counts,
+        // mutes and a newly appeared chat all arrive through TDLib's own updates. F5 and Ctrl+R
+        // refresh it anyway, as Home's do, for anyone who reaches for them.
+        RegisterRefresh(state, refreshChats)
         // The page's name alone, at the start like every other page's: the chips under it
         // already say which slice of the list this is, and a line under the name said it again.
         PageHeader(
             title = if (favouritesOnly) s.navFavourites else section.heading,
             actions = {
+                // Add or remove chats in one click; not while the setup or the gate is up.
+                if (state.chooseChatsAllowed) {
+                    com.tmplayer.ui.components.ChooseChatsButton(
+                        size = CHOOSE_CHATS_SIZE,
+                        shortcut = CHOOSE_CHATS_SHORTCUT,
+                        onClick = { state.chooseChats() },
+                    )
+                }
                 SearchField(
                     query = query,
                     onQuery = { query = it },
@@ -153,11 +179,6 @@ fun ChatsPage(
                     modifier = Modifier.widthIn(min = 160.dp, max = 280.dp),
                     onDown = { nav.focus(0) },
                 )
-                BarTooltip(s.commonRefresh, if (OsInfo.isMac) "⌘R" else "F5", below = true) {
-                    androidx.compose.material3.IconButton(onClick = refresh) {
-                        com.tmplayer.ui.components.RefreshGlyph(spin, s.commonRefresh, spinning = refreshing)
-                    }
-                }
             },
         )
         if (!favouritesOnly) {
@@ -171,58 +192,60 @@ fun ChatsPage(
                             },
                         )
                     }
-                    chips.forEach { chip ->
-                        val selected = chip.isSelected(section, state.chatFilter)
+                    // All chats, the viewer's Telegram folders, then TMPlayer's own filters.
+                    com.tmplayer.ui.browse.chatPageChips(folders).forEach { chip ->
                         add(
-                            when (chip) {
-                                // A filter is a filter of the Chats list, so from a folder it goes back there.
-                                is ChatPageChip.Filter -> Choice(chip.filter.name, chip.label, chip.icon, selected) {
-                                    state.chatFilter = chip.filter
-                                    state.showChats(BrowseSection.of(BrowseTab.Chats))
-                                }
-                                is ChatPageChip.Folder -> Choice(BrowseSection.encode(chip.folder), chip.label, chip.icon, selected) {
-                                    state.showChats(chip.folder)
-                                }
+                            Choice(chip.key, chip.label, chip.icon, chip.isSelected(section.isChats, state.chatFilter, chatFolder)) {
+                                state.chatFilter = chip.choice.filter
+                                state.chatFolder = chip.choice.folder
+                                state.showChats(BrowseSection.of(BrowseTab.Chats))
                             },
                         )
                     }
                 },
             )
         }
-        StateBox(ui, onRetry = { model.load() }, onAction = { model.load() }, skeleton = { ChatListSkeleton() }) { data ->
+        StateBox(ui, onRetry = { model.retry() }, onAction = { action -> action.runOnChatsList { model.load() } }, skeleton = { ChatListSkeleton() }) { data ->
             LaunchedEffect(data.chats) { state.noteChatTitles(data.chats) }
             val filter = state.chatFilter
             val sort = state.chatSort
-            val visible = remember(data.chats, section, favourites, query, filter, sort) {
-                filterChats(data.chats, section, favourites, query, filter, sort)
+            val visible = remember(data, section, favourites, query, filter, sort, chatFolder) {
+                filterChats(data.chatsFor(section), section, favourites, query, filter, sort, chatFolder)
             }
             if (visible.isEmpty()) {
+                val folderRead = chatFolder?.let { folderStatus.read(it) }
+                val next = com.tmplayer.ui.browse.emptyTabNext(section, query, filter, folderRead = folderRead)
                 EmptyNote(
                     icon = when {
                         favouritesOnly && query.isBlank() -> TmIcons.StarOutline
-                        else -> com.tmplayer.ui.browse.emptyTabIcon(section, query, filter)
+                        else -> com.tmplayer.ui.browse.emptyTabIcon(section, query, filter, folder = folderRead != null)
                     },
                     text = when {
                         query.isNotBlank() -> s.chatsNoMatch(query)
                         favouritesOnly -> s.chatsFavouritesEmpty
+                        folderRead == com.tmplayer.ui.browse.FolderRead.Loading -> s.browseFolderLoading
+                        folderRead == com.tmplayer.ui.browse.FolderRead.NotLoaded -> s.browseFolderNotLoaded
+                        folderRead != null -> s.browseEmptyFolder
                         section.isChats && filter != ChatFilter.All -> s.chatsSectionEmpty(filter.label)
                         else -> s.chatsSectionEmpty(section.label)
                     },
-                    // No chat by that name in the list: the same words across every chat, which
-                    // also asks Telegram for a chat with that @username.
-                    actionLabel = when {
-                        query.isNotBlank() -> s.searchAllChats
-                        // An empty filter or folder of the chats: back to all of them.
-                        section.isChats && filter != ChatFilter.All -> s.browseGoToChats
-                        favouritesOnly -> s.browseGoToChats
-                        else -> null
+                    // One decision for the three platforms: Search all chats for a search, Go to
+                    // Chats for Favourites, Unread, Archived and Saved (emptyTabNext).
+                    actionLabel = when (next) {
+                        com.tmplayer.ui.browse.EmptyTabNext.SearchAllChats -> s.searchAllChats
+                        com.tmplayer.ui.browse.EmptyTabNext.ReadFoldersAgain -> s.commonTryAgain
+                        com.tmplayer.ui.browse.EmptyTabNext.GoToChats -> s.browseGoToChats
+                        com.tmplayer.ui.browse.EmptyTabNext.None -> null
                     },
                     onAction = {
-                        if (query.isNotBlank()) {
-                            state.searchEverywhere(query)
-                        } else {
-                            state.chatFilter = ChatFilter.All
-                            state.showChats(BrowseSection.of(BrowseTab.Chats))
+                        when (next) {
+                            com.tmplayer.ui.browse.EmptyTabNext.SearchAllChats -> state.searchEverywhere(query)
+                            com.tmplayer.ui.browse.EmptyTabNext.ReadFoldersAgain -> model.retryFolders()
+                            else -> {
+                                state.chatFilter = ChatFilter.All
+                                state.chatFolder = null
+                                state.showChats(BrowseSection.of(BrowseTab.Chats))
+                            }
                         }
                     },
                 )
@@ -236,32 +259,44 @@ fun ChatsPage(
                     chats = visible,
                     favourites = favourites,
                     listState = listState,
+                    gridState = gridState,
+                    surface = surface,
+                    byName = sort == com.tmplayer.ui.browse.ChatSort.Name,
+                    paging = model.paging.collectAsState().value,
+                    onMoreChats = model::loadMoreChats,
                     nav = nav,
                     onOpen = state::openChat,
                     onStar = { chat -> scope.launch { state.settings.toggleFavorite(chat.id) } },
-                    // Each says out loud what it did, as on the phone: the row has already moved
-                    // by the time the toast shows, and a row moving on its own explains nothing.
                     actions = ChatRowActions(
-                        onTogglePinned = { chat ->
-                            model.setPinned(chat, !chat.isPinned) { toast(it) }
-                            toast(if (chat.isPinned) s.chatsUnpinned(chat.title) else s.chatsPinned(chat.title))
+                        allChatsOn = !com.tmplayer.data.AddedChats.removable(addedChoice),
+                        onTurnOffAll = {
+                            val whole = !model.paging.value.more && !model.paging.value.partial
+                            scope.launch {
+                                runCatching { state.settings.turnOffAllChats(model.everything.value, whole) }
+                                    .onFailure { System.err.println("Chats: turning off All chats failed: $it") }
+                            }
                         },
-                        onToggleMuted = { chat ->
-                            model.setMuted(chat, !chat.isMuted) { toast(it) }
-                            toast(if (chat.isMuted) s.chatsUnmuted(chat.title) else s.chatsMuted(chat.title))
-                        },
-                        onToggleArchived = { chat ->
-                            model.setArchived(chat, !chat.isArchived) { toast(it) }
-                            toast(if (chat.isArchived) s.chatsUnarchived(chat.title) else s.chatsArchived(chat.title))
-                        },
-                        onMarkRead = { chat ->
-                            model.markRead(chat) { toast(it) }
-                            toast(s.chatsMarkedRead(chat.title))
+                        onHide = { chat ->
+                            // "Remove from TMPlayer": unticked in Add chats, the one list of which
+                            // chats show (AddedChats.removing). Gone from the list is the answer; no
+                            // toast (user, 2026-10-22). The whole list, before the kids lock, so
+                            // under "every chat" the rest of it becomes the choice.
+                            val everything = model.everything.value.map { com.tmplayer.data.AddedChat(it.id, it.title) }
+                            scope.launch {
+                                runCatching { state.settings.removeChat(chat.id, everything) }
+                                    .onFailure { System.err.println("Chats: removing a chat failed: $it") }
+                            }
                         },
                     ),
                 )
             }
         }
+    }
+    com.tmplayer.ui.components.AskedRefreshLine(
+        status = asked.status,
+        onRetry = refreshChats,
+        modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 24.dp),
+    )
     }
 }
 
@@ -280,12 +315,17 @@ internal class Choice(
 /**
  * A row of chips under a page's heading: the Chats filters and order, History's two tabs, and in
  * a narrow window the chat sections. Scrolls sideways when the window is too narrow for all of it.
+ * [inset] is the room before the first chip: the page margin, or less inside a list that already
+ * stands in from the page's edge (Downloads), so the chips start under its headings.
  */
 @Composable
-internal fun ChoiceChips(choices: List<Choice>) {
+internal fun ChoiceChips(choices: List<Choice>, inset: androidx.compose.ui.unit.Dp = pageMargin()) {
+    val row = androidx.compose.foundation.lazy.rememberLazyListState()
     LazyRow(
-        Modifier.fillMaxWidth().padding(bottom = 4.dp),
-        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = pageMargin()),
+        // The chips that do not fit fade out over the margin, so a cut chip reads as "more this way".
+        Modifier.fillMaxWidth().padding(bottom = 4.dp).edgeFade(row, inset, inset),
+        state = row,
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = inset),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         items(choices, key = { it.key }) { choice ->
@@ -336,20 +376,24 @@ internal fun ChoiceChips(choices: List<Choice>) {
 }
 
 /**
- * What a chat row can do besides open and star: the four that change the chat in Telegram itself,
- * on every device, which the phone and TV keep behind a long press. Each is handed the row as it
- * was drawn, so a toggle reads its current state off it.
+ * What a chat row can do besides open and star (HX30: nothing here changes the chat in Telegram
+ * itself any more; pinning, muting, archiving and marking read all stayed there).
  */
 internal class ChatRowActions(
-    val onTogglePinned: (ChatSummary) -> Unit = {},
-    val onToggleMuted: (ChatSummary) -> Unit = {},
-    val onToggleArchived: (ChatSummary) -> Unit = {},
-    val onMarkRead: (ChatSummary) -> Unit = {},
+    /** "Remove from TMPlayer": unticks the chat in Add chats ([com.tmplayer.data.AddedChats.removing]); null leaves the entry out. */
+    val onHide: ((ChatSummary) -> Unit)? = null,
+    /**
+     * "Turn off All chats", which takes Remove's place while that switch is on (HX86): every chat is
+     * shown by choice, so none is carved out of it. Null leaves the entry out.
+     */
+    val onTurnOffAll: (() -> Unit)? = null,
+    /** "All chats" is on: H and the menu turn it off ([onTurnOffAll]) instead of removing ([onHide]). */
+    val allChatsOn: Boolean = false,
 )
 
 /**
  * The rows themselves, with a scrollbar and the keyboard of [KeyboardNav]: Up and Down a row,
- * Home and End, Page Up and Page Down, Enter opens, S stars, P pins, M mutes, A archives, R marks
+ * Home and End, Page Up and Page Down, Enter opens, S stars, H hides, P pins, M mutes, A archives, R marks
  * read, and the menu key or Shift+F10 opens the row's menu (as a right click does). Split from
  * [ChatsPage] so the UI tests can drive it without TDLib.
  */
@@ -362,41 +406,104 @@ internal fun ChatList(
     onOpen: (ChatSummary) -> Unit,
     onStar: (ChatSummary) -> Unit,
     actions: ChatRowActions = ChatRowActions(),
+    /** Listed by name: the fast scroller's bubble gives the letter. */
+    byName: Boolean = false,
+    /** Whether Telegram may hold older chats than were read, and whether they are on their way. */
+    paging: com.tmplayer.ui.browse.ChatPaging = com.tmplayer.ui.browse.ChatPaging(),
+    /** Reads the next chats, as the list's end comes near. */
+    onMoreChats: () -> Unit = {},
+    /** The wide window's grid, and the surface the keyboard follows between it and the list. */
+    gridState: androidx.compose.foundation.lazy.grid.LazyGridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState(),
+    surface: SwitchingSurface = remember(listState, gridState) { SwitchingSurface(ListSurface(listState), GridSurface(gridState, { 0 }, { Int.MAX_VALUE })) },
 ) {
-    Box(Modifier.fillMaxSize()) {
-        val count by rememberUpdatedState(chats.size)
-        LazyColumn(
-            state = listState,
-            modifier = Modifier.fillMaxSize().padding(end = 12.dp).navKeys(nav) { count },
-            // The row's own 12 dp inset plus this is the page margin, so the avatars line up with
-            // the heading and the chips above them. The rows sit 2 dp apart, so a hovered row and
-            // the focused one beside it never run into one block.
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(
-                start = pageMargin() - ChatRowInset,
-                end = pageMargin() - ChatRowInset,
-                top = 8.dp,
-                // Clear of the floating bar, so the last chat can be scrolled out from under it.
-                bottom = 8.dp + com.tmplayer.ui.components.LocalBottomChrome.current,
-            ),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            itemsIndexed(chats, key = { _, it -> it.id }) { index, chat ->
-                ChatRow(
-                    chat = chat,
-                    favourite = chat.id in favourites,
-                    // A chat that moves (pinned, a new post) slides to its place rather than jumping.
-                    modifier = Modifier.animateItem().navCell(nav, index),
-                    onOpen = { onOpen(chat) },
-                    onStar = { onStar(chat) },
-                    actions = actions,
-                )
+    val more = paging.more && !paging.loading && paging.failure == null
+    // A narrow window keeps the rows. A wide one has room for two or more columns of cards, so the
+    // page fills its width instead of leaving the right of every row empty (user, 2026-10-27).
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val wide = maxWidth - pageMargin() * 2 >= ChatCardMin * 2 + ChatCardGap
+        SideEffect { surface.wide = wide }
+        val footer: @Composable () -> Unit = {
+            com.tmplayer.ui.components.PageFoot(paging.loading, paging.failure, onMoreChats, Modifier.padding(horizontal = ChatRowInset)) {
+                MoreChatsSkeleton()
             }
         }
-        VerticalScrollbar(
-            rememberScrollbarAdapter(listState),
-            Modifier.align(Alignment.CenterEnd).fillMaxHeight(),
-        )
-        ScrollToTop(listState)
+        val count by rememberUpdatedState(chats.size)
+        val byId = remember(chats) { chats.associateBy { it.id } }
+        val label: ((Any) -> String?)? = if (byName) ({ key -> byId[key]?.let { com.tmplayer.ui.browse.ScrollLabels.letter(it.title) } }) else null
+        if (wide) {
+            com.tmplayer.ui.components.LoadMoreAhead(gridState, more, onLoadMore = onMoreChats)
+            LazyVerticalGrid(
+                columns = GridCells.Adaptive(ChatCardMin),
+                state = gridState,
+                modifier = Modifier.fillMaxSize().padding(end = 12.dp).navKeys(nav) { count }.remembersRemoteItem(),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                    start = pageMargin(),
+                    end = pageMargin(),
+                    top = 8.dp,
+                    bottom = 8.dp + com.tmplayer.ui.components.LocalBottomChrome.current,
+                ),
+                horizontalArrangement = Arrangement.spacedBy(ChatCardGap),
+                verticalArrangement = Arrangement.spacedBy(ChatCardGap),
+            ) {
+                itemsIndexed(chats, key = { _, it -> it.id }) { index, chat ->
+                    ChatRow(
+                        chat = chat,
+                        favourite = chat.id in favourites,
+                        modifier = Modifier.animateItem().navCell(nav, index),
+                        onOpen = { onOpen(chat) },
+                        onStar = { onStar(chat) },
+                        actions = actions,
+                        card = true,
+                    )
+                }
+                if (paging.loading || paging.failure != null) {
+                    item(key = "more-chats", span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }, contentType = "more-chats") { footer() }
+                }
+            }
+            ScrollToTop(gridState)
+            FastScroller(gridState, label = label) {
+                VerticalScrollbar(rememberScrollbarAdapter(gridState), Modifier.align(Alignment.CenterEnd).fillMaxHeight())
+            }
+        } else {
+            // Telegram's older chats read as the end of the list comes near, a screen ahead.
+            com.tmplayer.ui.components.LoadMoreAhead(listState, more, onLoadMore = onMoreChats)
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize().padding(end = 12.dp).navKeys(nav) { count }.remembersRemoteItem(),
+                // The row's own 12 dp inset plus this is the page margin, so the avatars line up with
+                // the heading and the chips above them. The rows sit 2 dp apart, so a hovered row and
+                // the focused one beside it never run into one block.
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                    start = pageMargin() - ChatRowInset,
+                    end = pageMargin() - ChatRowInset,
+                    top = 8.dp,
+                    // Clear of the floating bar, so the last chat can be scrolled out from under it.
+                    bottom = 8.dp + com.tmplayer.ui.components.LocalBottomChrome.current,
+                ),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                itemsIndexed(chats, key = { _, it -> it.id }) { index, chat ->
+                    ChatRow(
+                        chat = chat,
+                        favourite = chat.id in favourites,
+                        // A chat that moves (pinned, a new post) slides to its place rather than jumping.
+                        modifier = Modifier.animateItem().navCell(nav, index),
+                        onOpen = { onOpen(chat) },
+                        onStar = { onStar(chat) },
+                        actions = actions,
+                    )
+                }
+                if (paging.loading || paging.failure != null) {
+                    item(key = "more-chats", contentType = "more-chats") { footer() }
+                }
+            }
+            ScrollToTop(listState)
+            // The hold to scroll handle on a long list (the letter in its bubble when listed by name),
+            // the scrollbar on a short one.
+            FastScroller(listState, label = label) {
+                VerticalScrollbar(rememberScrollbarAdapter(listState), Modifier.align(Alignment.CenterEnd).fillMaxHeight())
+            }
+        }
     }
 }
 
@@ -409,6 +516,8 @@ internal fun ChatRow(
     onStar: () -> Unit,
     modifier: Modifier = Modifier,
     actions: ChatRowActions = ChatRowActions(),
+    /** A cell of a wide window's grid: the same row, as wide as its column rather than capped. */
+    card: Boolean = false,
 ) {
     val s = LocalStrings.current
     var hasFocus by remember { mutableStateOf(false) }
@@ -418,6 +527,13 @@ internal fun ChatRow(
     var menu by remember { mutableStateOf(false) }
     val hover = remember { MutableInteractionSource() }
     val hovered by hover.collectIsHoveredAsState()
+    // A row the pointer or the keyboard rests on is likely the next chat opened: its first page is
+    // fetched behind, so the grid opens with it ([com.tmplayer.data.PageQueries]).
+    LaunchedEffect(chat.id, hovered || hasFocus) {
+        if (!hovered && !hasFocus) return@LaunchedEffect
+        kotlinx.coroutines.delay(com.tmplayer.data.PageQueries.PREFETCH_DWELL_MS)
+        com.tmplayer.data.PageQueries.prefetchChat(chat.id)
+    }
     // No card at rest: the row is the avatar and the words on the page's ground. Under the pointer
     // or the keyboard it lifts onto the step above, and the keyboard's row also takes the ring.
     val fill = when {
@@ -428,7 +544,7 @@ internal fun ChatRow(
     Row(
         Modifier
             .fillMaxWidth()
-            .widthIn(max = 960.dp)
+            .then(if (card) Modifier else Modifier.widthIn(max = 960.dp))
             .clip(MaterialTheme.shapes.medium)
             .background(fill)
             .hoverable(hover)
@@ -452,16 +568,12 @@ internal fun ChatRow(
                 }
                 when (event.key) {
                     Key.S -> onStar()
-                    Key.P -> actions.onTogglePinned(chat)
-                    Key.M -> actions.onToggleMuted(chat)
-                    Key.A -> actions.onToggleArchived(chat)
-                    // Nothing to clear is not an error, and the key is still this row's.
-                    Key.R -> if (chat.unreadCount > 0) actions.onMarkRead(chat)
+                    Key.H -> (if (actions.allChatsOn) actions.onTurnOffAll?.invoke() else actions.onHide?.invoke(chat)) ?: return@onPreviewKeyEvent false
                     else -> return@onPreviewKeyEvent false
                 }
                 true
             }
-            .clickable(onClick = onOpen)
+            .clickable(role = Role.Button, onClick = onOpen)
             .padding(horizontal = ChatRowInset, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(16.dp),
@@ -469,29 +581,17 @@ internal fun ChatRow(
         ChatAvatar(chat.miniThumbnail, chat.photoFileId, chat.title, Avatar.Compact + 8.dp)
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (chat.isPinned) Icon(TmIcons.Pin, contentDescription = s.chatsPinnedLabel, tint = Tone.muted, modifier = Modifier.width(14.dp))
                 Text(
                     chat.title,
                     style = MaterialTheme.typography.titleMedium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
                 )
+                // After the name, so a pinned chat's name starts on the same edge as every other's.
+                if (chat.isPinned) Icon(TmIcons.Pin, contentDescription = s.chatsPinnedLabel, tint = Tone.muted, modifier = Modifier.size(14.dp))
             }
             Text(chat.kind.label, style = MaterialTheme.typography.bodySmall, color = Tone.muted)
-        }
-        if (chat.unreadCount > 0) {
-            Box(
-                Modifier
-                    .clip(CircleShape)
-                    .background(if (chat.isMuted) Tone.surfaceHigh else Tone.accent)
-                    .padding(horizontal = 8.dp, vertical = 2.dp),
-            ) {
-                Text(
-                    if (chat.unreadCount > 999) "999+" else chat.unreadCount.toString(),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if (chat.isMuted) Tone.muted else Tone.onAccent,
-                )
-            }
         }
         TipIconButton(
             if (favourite) TmIcons.Star else TmIcons.StarOutline,
@@ -507,8 +607,8 @@ internal fun ChatRow(
 }
 
 /**
- * The row's menu, the phone's long press menu with the key for each entry beside it. The star is
- * private to this computer; everything under it changes the chat in Telegram, on every device.
+ * The row's menu, the phone's long press menu with the key for each entry beside it. Nothing
+ * here changes the chat in Telegram (HX30): the star and hide stay private to this computer.
  */
 @Composable
 private fun ChatRowMenu(
@@ -541,25 +641,20 @@ private fun ChatRowMenu(
             if (favourite) TmIcons.Star else TmIcons.StarOutline,
             onStar,
         )
-        HorizontalDivider()
-        entry(if (chat.isPinned) s.chatsUnpin else s.chatsPin, "P", TmIcons.Pin) { actions.onTogglePinned(chat) }
-        entry(
-            if (chat.isMuted) s.chatsUnmute else s.chatsMute,
-            "M",
-            if (chat.isMuted) TmIcons.Bell else TmIcons.BellOff,
-        ) { actions.onToggleMuted(chat) }
-        if (chat.unreadCount > 0) {
-            entry(s.chatsMarkRead, "R", TmIcons.Check) { actions.onMarkRead(chat) }
+        // Private to this computer too: the chat leaves TMPlayer's lists, never Telegram.
+        if (!actions.allChatsOn) {
+            actions.onHide?.let { hide -> entry(s.browseRemoveChat, "H", TmIcons.VisibilityOff) { hide(chat) } }
+        } else {
+            actions.onTurnOffAll?.let { off -> entry(s.browseTurnOffAllChats, "H", TmIcons.VisibilityOff) { off() } }
         }
-        entry(
-            if (chat.isArchived) s.chatsUnarchive else s.chatsArchive,
-            "A",
-            TmIcons.Archive,
-        ) { actions.onToggleArchived(chat) }
     }
 }
 
 /** How far a chat row's avatar sits in from the row's own edge. */
 private val ChatRowInset = 12.dp
 
-private val CHATS_ON_MAC =System.getProperty("os.name").orEmpty().lowercase().contains("mac")
+/** The narrowest a chat card gets in the wide layout, and the gap between cards. */
+private val ChatCardMin = 340.dp
+private val ChatCardGap = 12.dp
+
+private val CHATS_ON_MAC: Boolean get() = OsInfo.isMac

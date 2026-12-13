@@ -44,6 +44,7 @@ class HomeRowsTest {
     private fun ids(row: HomeRow): List<Long> = when (row) {
         is HomeRow.Continue -> row.records.map { it.messageId }
         is HomeRow.WatchLater -> row.records.map { it.messageId }
+        is HomeRow.Listed -> row.records.map { it.messageId }
         is HomeRow.Chat -> row.entries.flatMap(::idsOf)
         is HomeRow.NewEpisodes -> row.episodes.map { it.item.messageId }
         is HomeRow.Recent -> row.entries.flatMap(::idsOf)
@@ -78,6 +79,17 @@ class HomeRowsTest {
     }
 
     @Test
+    fun `the recent row holds its place while the chat list is still coming in after a cold start`() {
+        val kept = listOf(video(1), video(2))
+        val pending = HomeRows.build(listOf(resume(video(9))), emptyList(), emptyMap(), recent = kept, recentMinStarred = 1, autoFill = true, chatsPending = true)
+        assertEquals(listOf("continue", "recent"), pending.map { it.key })
+        assertEquals(false, pending.filterIsInstance<HomeRow.Recent>().single().loaded)
+        // Once the chats are known the row is the real one, and with no chats at all it goes.
+        val none = HomeRows.build(listOf(resume(video(9))), emptyList(), emptyMap(), recent = kept, recentMinStarred = 1, autoFill = true)
+        assertEquals(listOf("continue"), none.map { it.key })
+    }
+
+    @Test
     fun `starred chats follow the chat list order, not the order they were starred`() {
         val chats = listOf(chat(5), chat(3), chat(8), chat(1))
         val starred = HomeRows.favouriteChats(chats, linkedSetOf(1L, 8L, 5L))
@@ -102,6 +114,7 @@ class HomeRowsTest {
             val size = when (row) {
                 is HomeRow.Continue -> row.records.size
                 is HomeRow.WatchLater -> row.records.size
+                is HomeRow.Listed -> row.records.size
                 is HomeRow.Chat -> row.entries.size
                 is HomeRow.NewEpisodes -> row.episodes.size
                 is HomeRow.Recent -> row.entries.size
@@ -161,6 +174,37 @@ class HomeRowsTest {
         // Nothing from an unstarred chat, nothing that is in Continue, and the search and the
         // chats' own fetches merged without a repeat.
         assertEquals(listOf(newer.messageId, fromSearch.messageId, older.messageId), ids(recent))
+    }
+
+    @Test
+    fun `recent is the newest tiles across the chats with no cap per chat`() {
+        val flood = (1..12).map { video(1, date = 1000 + it) }
+        val other = (1..4).map { video(2, date = 100 + it) }
+        val rows = HomeRows.build(
+            continueWatching = emptyList(),
+            favourites = listOf(chat(1), chat(2)),
+            loaded = mapOf(1L to flood, 2L to other),
+            recent = flood + other,
+        )
+        val recent = rows.filterIsInstance<HomeRow.Recent>().single()
+        val items = recent.entries.filterIsInstance<ShelfEntry.File>().map { it.item }
+        assertEquals(HomeRows.LIMIT, items.size)
+        // Owner 2026-12-08: no per-chat cap, so a busy chat fills the row and matches what it shows.
+        assertEquals(0, items.count { it.chatId == 2L })
+        assertEquals(10, items.count { it.chatId == 1L })
+        assertEquals(items.sortedWith(compareByDescending<MediaItem> { it.date }.thenByDescending { it.messageId }), items)
+            }
+
+    @Test
+    fun `recent is still full when one chat is all there is`() {
+        val flood = (1..12).map { video(1, date = 1000 + it) }
+        val rows = HomeRows.build(
+            continueWatching = emptyList(),
+            favourites = listOf(chat(1), chat(2)),
+            loaded = mapOf(1L to flood, 2L to emptyList()),
+            recent = flood,
+        )
+        assertEquals(HomeRows.LIMIT, rows.filterIsInstance<HomeRow.Recent>().single().entries.size)
     }
 
     @Test

@@ -27,13 +27,36 @@ I18N = SITE / "i18n"
 APP_JS = SITE / "src" / "scripts" / "app.js"
 USED = SITE / ".astro" / "used-keys.json"
 PUBLISH_THRESHOLD = 0.95
-LANGS = ["es-419", "pt-BR", "fr", "de", "it", "pl", "ru", "uk", "tr", "id", "vi", "ar", "fa", "zh-CN",
+LANGS = ["es-419", "pt-BR", "fr", "de", "it", "pl", "cs", "ru", "uk", "tr", "id", "vi", "ar", "fa", "zh-CN",
          "zh-TW", "ja", "ko", "hi", "bn", "ml"]
 # Strings the layout keeps for languages that still carry them, though no page shows them today.
 UNUSED_OK = {"build.languages"}
+# The old FAQ answer that promised an Audio list (TMPlayer plays videos only since 2026-11-16). The
+# catalogs still hold it; drop it from en.json and every catalog at the next sync, then this line.
+UNUSED_OK |= {"ld.yes_a_chat_with_48f9"}
+# The links the Home page's three setup cards carried (removed 2026-12-07 so the cards match). Keep the
+# keys in en.json and the catalogs until the next sync drops them, then this line.
+UNUSED_OK |= {"home.go_to_the_download_page", "home.read_the_install_steps",
+             "home.sign_in_qr_alt"}
+# The old FAQ answer for carrying on across devices (it named "Resume on your other devices"). The
+# answer now says "Sync across my devices" under ld.yes_once_you_turn_a79b; the catalogs still hold
+# the old translation under this key. Drop it from en.json and every catalog at the next sync, then
+# this line.
+UNUSED_OK |= {"ld.yes_once_you_turn_9ec7"}
+# The old support popup (SupportPopup.astro, off since 2026-11-03) was replaced by the support sheet
+# (components/support/, sponsor.* strings) on 2026-12-07. The catalogs still hold its four strings;
+# drop them from en.json and every catalog at the next sync, then these lines.
+UNUSED_OK |= {"home.bmc_pop_title", "home.bmc_pop_line", "home.bmc_pop_note", "home.bmc_pop_later"}
+# The "no iPhone app" lines, replaced when the iPhone and iPad app (apple-v releases) reached the
+# site on 2026-12-07 (ld.yes_windows_10_and_3710, desktop.iphone_own_app, js.os_note_ios). The
+# catalogs still hold them; drop them from en.json and every catalog at the next sync, then this line.
+UNUSED_OK |= {"ld.yes_windows_10_and_cb16", "desktop.no_iphone", "js.os_note_ios_only"}
 # Keys of the English-only pages that read their text from en.json (the one-app comparisons under
 # /alternatives/). They do not count towards a language's share, as in site/src/i18n/t.ts.
-ENGLISH_ONLY = ("vs.",)
+# sponsor.* (the support sheet, 2026-12-07) is English first: 38 strings at once would take every
+# language under the publish line. A translated page shows them in English until the owner's next
+# translation pass; drop "sponsor." here and in t.ts once the catalogs carry them.
+ENGLISH_ONLY = ("vs.", "sponsor.")
 PH = re.compile(r"\{(\w+)\}")
 JS_RE = re.compile(r"""tmT\(\s*'([a-z0-9_]+)'\s*,\s*'((?:[^'\\]|\\.)*)'""")
 

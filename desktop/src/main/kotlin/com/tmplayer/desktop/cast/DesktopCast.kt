@@ -36,44 +36,44 @@ object DesktopCast {
 
     sealed interface State {
         data object Idle : State
-        data class Connecting(val device: CastDevice) : State
-        data class Connected(val device: CastDevice, val client: CastClient) : State
+        data class Connecting(val device: CastTarget) : State
+        data class Connected(val device: CastTarget, val receiver: Receiver) : State
 
         /** The channel broke: the TV went off or left the network. Reconnect, or play here. */
-        data class Lost(val device: CastDevice) : State
+        data class Lost(val device: CastTarget) : State
 
-        data class Failed(val device: CastDevice, val message: String) : State
+        data class Failed(val device: CastTarget, val message: String) : State
     }
 
-    val discovery = CastDiscovery()
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    val discovery = CastFinder()
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + com.tmplayer.platform.JobFailures.handler("DesktopCast"))
     private val _state = MutableStateFlow<State>(State.Idle)
     val state: StateFlow<State> = _state.asStateFlow()
     private var watching: Job? = null
 
-    fun connect(device: CastDevice) {
-        (state.value as? State.Connected)?.let { if (it.device.id == device.id) return else it.client.stopReceiver() }
+    fun connect(device: CastTarget) {
+        (state.value as? State.Connected)?.let { if (it.device.id == device.id) return else it.receiver.stopReceiver() }
         watching?.cancel()
         _state.value = State.Connecting(device)
         scope.launch {
-            val client = CastClient(device)
+            val receiver = Receiver.of(device)
             try {
-                client.connect()
+                receiver.connect()
             } catch (e: Exception) {
                 Logger.w(TAG, "Could not connect to ${device.name}", e)
-                runCatching { client.close() }
+                val _ = runCatching { receiver.close() }
                 if ((state.value as? State.Connecting)?.device == device) _state.value = State.Failed(device, L.castConnectFailed(device.name))
                 return@launch
             }
             if ((state.value as? State.Connecting)?.device != device) {
-                client.close()
+                receiver.close()
                 return@launch
             }
-            _state.value = State.Connected(device, client)
+            _state.value = State.Connected(device, receiver)
             watching = scope.launch {
-                client.lost.first { it }
-                if ((state.value as? State.Connected)?.client === client) _state.value = State.Lost(device)
-                runCatching { client.close() }
+                receiver.lost.first { it }
+                if ((state.value as? State.Connected)?.receiver === receiver) _state.value = State.Lost(device)
+                val _ = runCatching { receiver.close() }
             }
         }
     }
@@ -81,7 +81,7 @@ object DesktopCast {
     /** Ends the cast: the TV's player stops and the session closes. */
     fun disconnect() {
         watching?.cancel()
-        (state.value as? State.Connected)?.client?.stopReceiver()
+        (state.value as? State.Connected)?.receiver?.stopReceiver()
         _state.value = State.Idle
     }
 
@@ -97,7 +97,7 @@ object DesktopCast {
             is State.Failed -> s.device
             else -> return
         }
-        connect(discovery.devices.value.firstOrNull { it.id == device.id } ?: device)
+        connect(discovery.find(device.id) ?: device)
     }
 
     private const val TAG = "DesktopCast"
@@ -133,27 +133,34 @@ class SwitchingEngine(val local: PlaybackEngine) : PlaybackEngine {
         val old = _active.value
         if (old === engine) return
         when {
-            old === local -> runCatching { local.stop() }
-            old is CastPlaybackEngine -> runCatching { if (tellReceiver) old.close() else old.abandon() }
+            old === local -> { val _ = runCatching { local.stop() } }
+            old is CastPlaybackEngine -> { val _ = runCatching { if (tellReceiver) old.close() else old.abandon() } }
         }
         _active.value = engine
     }
 
     override suspend fun open(data: MediaData, startAtMs: Long, prefs: OpenPrefs) = active.open(data, startAtMs, prefs)
     override fun play() = active.play()
+    override suspend fun previewFrame(positionMs: Long, width: Int, height: Int) = active.previewFrame(positionMs, width, height)
     override fun pause() = active.pause()
     override fun stop() = active.stop()
     override fun togglePlay() = active.togglePlay()
     override fun seekTo(positionMs: Long) = active.seekTo(positionMs)
     override fun seekBy(deltaMs: Long) = active.seekBy(deltaMs)
+    override fun seekToExact(positionMs: Long) = active.seekToExact(positionMs)
     override fun frameStep(forward: Boolean) = active.frameStep(forward)
     override fun setSpeed(speed: Float) = active.setSpeed(speed)
     override fun setVolume(percent: Int) = active.setVolume(percent)
     override fun setMuted(muted: Boolean) = active.setMuted(muted)
     override fun selectTrack(type: TrackType, id: Int?) = active.selectTrack(type, id)
     override fun setScale(scale: VideoScale) = active.setScale(scale)
+    override fun setZoom(zoom: Double, panX: Double, panY: Double) = active.setZoom(zoom, panX, panY)
     override fun setDownmix(stereo: Boolean) = active.setDownmix(stereo)
+    override fun setSoftwareDecoding(on: Boolean) = active.setSoftwareDecoding(on)
+    override fun stutterFacts(appVersion: String) = active.stutterFacts(appVersion)
     override fun setVolumeBoost(on: Boolean) = active.setVolumeBoost(on)
+    override fun setNightMode(on: Boolean) = active.setNightMode(on)
+    override fun setStereo3d(stereo: com.tmplayer.player.Stereo3d) = active.setStereo3d(stereo)
     override fun setSubtitleStyle(style: SubtitleStyle) = active.setSubtitleStyle(style)
     override fun setSubtitleDelay(ms: Long) = active.setSubtitleDelay(ms)
     override fun setAudioDelay(ms: Long) = active.setAudioDelay(ms)
