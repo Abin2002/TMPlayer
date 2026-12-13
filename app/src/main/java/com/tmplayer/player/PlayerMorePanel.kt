@@ -154,6 +154,9 @@ interface PlayerMoreHost {
     /** Answers with why the turn could not be made (or null) and the turn in force. */
     fun setPictureRotation(degrees: Int): Pair<String?, Int> = null to degrees
     fun evenVolume(): Boolean
+
+    /** The audio channel layout chosen ("Automatic", "Stereo", "Original"), for the line's detail. */
+    fun audioChannelsLabel(): String = ""
     fun sleepDetail(): String?
     fun sleepChoice(): Int?
     fun loop(): AbLoop?
@@ -481,7 +484,7 @@ class PlayerMorePanel(
     /** Every line the panel can carry: the phone's and the television's entries share these names. */
     private enum class Kind {
         LockScreen, PictureInPicture, AirPlay, PlaybackDetails, StartOver, PictureShape, ZoomOut, ZoomIn, ResetZoom, RotatePicture, Stereo, Speed,
-        PlayerVolume, Brightness, VolumeBoost, NightMode, PassthroughOff, EvenVolume, SleepTimer, AbLoop, RepeatVideo, Chapters, NextChapter, PreviousChapter,
+        PlayerVolume, Brightness, VolumeBoost, NightMode, PassthroughOff, EvenVolume, AudioChannels, SleepTimer, AbLoop, RepeatVideo, Chapters, NextChapter, PreviousChapter,
         NextFrame, PreviousFrame, SaveFrame, AddBookmark, Bookmarks, MarkIntro, RemoveIntroMark, Decoder, OtherEngine, OpenInAnotherApp,
         CopyLinkAtTime, LoadSubtitleFile, SaveToDownloads, MarkWatched, AddToList, ReportStutter, ReportWrongPicture, RemoteKeys,
     }
@@ -596,6 +599,7 @@ class PlayerMorePanel(
             Kind.NightMode -> Line(kind, s.playerQuietLoudScenes, TmIcons.VolumeDown, soundDetail(host.nightMode(), s.playerQuietLoudScenesOnDetail, host.soundBypassed(), s.playerBoostNotApplied, s.commonOff))
             Kind.PassthroughOff -> Line(kind, s.playerPassthroughOffOnce, volume, null)
             Kind.EvenVolume -> Line(kind, s.playerEvenVolume, volume, if (host.evenVolume()) s.playerEvenVolumeOnDetail else s.commonOff)
+            Kind.AudioChannels -> Line(kind, s.playerAudioChannels, TmIcons.Audio, host.audioChannelsLabel())
             Kind.SleepTimer -> Line(kind, s.playerSleepTimer, TmIcons.Clock, host.sleepDetail() ?: s.commonOff)
             Kind.AbLoop -> {
                 val loop = host.loop()

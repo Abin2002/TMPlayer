@@ -20,6 +20,7 @@ class PlayerMenuTest {
                 PlayerMenuEntry.VolumeBoost,
                 PlayerMenuEntry.NightMode,
                 PlayerMenuEntry.EvenVolume,
+                PlayerMenuEntry.AudioChannels,
                 PlayerMenuEntry.AbLoop,
                 PlayerMenuEntry.StartOver,
                 PlayerMenuEntry.AddBookmark,
@@ -228,6 +229,7 @@ class PlayerMenuTest {
                 PhoneMenuEntry.NightMode,
                 PhoneMenuEntry.PassthroughOff,
                 PhoneMenuEntry.EvenVolume,
+                PhoneMenuEntry.AudioChannels,
                 // Playback
                 PhoneMenuEntry.Speed,
                 PhoneMenuEntry.SleepTimer,
@@ -335,6 +337,7 @@ class PlayerMenuTest {
                 PhoneMenuEntry.VolumeBoost,
                 PhoneMenuEntry.NightMode,
                 PhoneMenuEntry.EvenVolume,
+                PhoneMenuEntry.AudioChannels,
                 PhoneMenuEntry.Speed,
                 PhoneMenuEntry.SleepTimer,
                 PhoneMenuEntry.AbLoop,

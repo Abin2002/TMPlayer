@@ -513,6 +513,9 @@ class PlayerActivity : FragmentActivity(), TrackPickerHost {
     /** The viewer's Downmix to stereo answer, or null for the device default. See [AudioDownmix.wanted]. */
     private var downmixChoice: Boolean? = null
 
+    /** The projector resolution ceiling, read with the other settings before the player is built. */
+    private var projectorResolution = ProjectorMode.AUTO
+
     /**
      * How far this file's subtitles and sound are moved against the picture, read with the other
      * settings before the player is built and written back on every step. See [SyncDelays].
@@ -2875,6 +2878,7 @@ class PlayerActivity : FragmentActivity(), TrackPickerHost {
             val tracksRead = async { runCatching { settings.trackChoice(seriesKey) }.getOrDefault(TrackChoice()) }
             val trackPrefsRead = async { runCatching { settings.trackPreferencesNow() }.getOrDefault(TrackPreferences()) }
             val downmixRead = async { runCatching { settings.downmixChoiceNow() }.getOrNull() }
+            val projectorRead = async { runCatching { settings.projectorResolutionNow() }.getOrDefault(ProjectorMode.AUTO) }
             val boostRead = async { runCatching { settings.volumeBoostNow() }.getOrDefault(false) }
             val warnRead = async { runCatching { settings.volumeWarningNow() }.getOrDefault(true) }
             val warnSeenRead = async { runCatching { settings.hintSeenNow(HintIds.VOLUME_WARNING) }.getOrDefault(true) }
@@ -2980,7 +2984,10 @@ class PlayerActivity : FragmentActivity(), TrackPickerHost {
             resetSuggestions(trackPlan, trackPrefs)
             settingsSubtitlesPending = trackPlan.subtitleSource == TrackSource.Settings &&
                 (trackPlan.subtitles is SubtitlePlan.On || trackPlan.subtitles is SubtitlePlan.IfForeignAudio)
+            // After the subtitle plan is known: the hunt respects the viewer's own "off".
+            huntChatSubtitle()
             downmixChoice = downmixRead.await()
+            projectorResolution = projectorRead.await()
             boostStoredOn = boostRead.await()
             boostPercent = if (boostStoredOn) VolumeSwipe.BOOST_MAX else VolumeSwipe.BOOST_OFF
             feedback?.let { fb ->
@@ -5668,6 +5675,9 @@ class PlayerActivity : FragmentActivity(), TrackPickerHost {
                 .setPreferredTextLanguages(*((subtitles as? SubtitlePlan.On)?.languages.orEmpty().toTypedArray()))
                 .setSelectUndeterminedTextLanguage(false)
                 .setPreferredAudioLanguages(*plan.audioLanguages.toTypedArray())
+                // Projector display mode: a ceiling on the resolution, so a projector or a weak
+                // stick driving one is never handed a 4K stream it can only choke on.
+                .apply { ProjectorMode.maxSize(projectorResolution)?.let { (w, h) -> setMaxVideoSize(w, h) } }
                 .setTunnelingEnabled(tunneling.tunneled)
                 .build()
         }
@@ -7098,6 +7108,7 @@ class PlayerActivity : FragmentActivity(), TrackPickerHost {
                 return@launch
             }
             _episodes.value = found
+            warmNextEpisode(found, session.client)
             refreshSessionMetadata()
             // The providers' episode names, where lookups are on: a label first, then a better one.
             val named = withContext(Dispatchers.IO) { EpisodeNames.named(found, here, OnlineMetadata.current) }
@@ -7119,6 +7130,7 @@ class PlayerActivity : FragmentActivity(), TrackPickerHost {
         val mode = playAllMode
         if (mode.ofList) {
             _episodes.value = com.tmplayer.data.PlayAll.listSteps(playAllQueue, here, if (mode.shuffled) playAllSeed else 0L)
+            warmNextEpisode(_episodes.value)
             refreshSessionMetadata()
             return
         }
@@ -7176,7 +7188,21 @@ class PlayerActivity : FragmentActivity(), TrackPickerHost {
             }
             if (steps.previous == null && steps.next == null) return@launch
             _episodes.value = steps
+            warmNextEpisode(steps)
             refreshSessionMetadata()
+        }
+    }
+
+    /**
+     * Warms the next episode's head while this one plays, so opening it finds the container
+     * headers already on disk instead of an empty file. Best effort and silent throughout;
+     * see [PrefetchHeads].
+     */
+    private fun warmNextEpisode(steps: EpisodeSteps, client: TdlClient? = null) {
+        val next = steps.next ?: return
+        com.tmplayer.App.backgroundScope.launch {
+            val td = client ?: runCatching { Td.awaitAuthorizedSession().client }.getOrNull() ?: return@launch
+            PrefetchHeads.warm(td, next.fileId)
         }
     }
 
@@ -8205,6 +8231,41 @@ class PlayerActivity : FragmentActivity(), TrackPickerHost {
             off -> online.rememberOff(keys)
             external -> online.clearOff(keys)
             else -> online.forgetPick(keys)
+        }
+    }
+
+    /** The message the subtitle hunt has already run for, so it runs once per video. */
+    private var subtitleHuntFor = 0L
+
+    /**
+     * A subtitle file posted beside the video, fetched by itself.
+     *
+     * Videos travel with their subtitles as separate messages in the same chat; a viewer who
+     * asked for subtitles should not have to go looking. Once per video, the chat is searched
+     * through the same finder the track picker's "In this chat" list uses ([ChatSubtitleLoader])
+     * and the best match is attached the way a hand-picked file is. Silent throughout: finding
+     * nothing is the common case, not an error, and the viewer's own "off" is respected.
+     */
+    private fun huntChatSubtitle() {
+        if (!hasMessage()) return
+        if (trackPlan.subtitles is SubtitlePlan.Off) return
+        if (subtitleHuntFor == messageId) return
+        subtitleHuntFor = messageId
+        val chat = chatId
+        val message = messageId
+        val name = mediaFileName.ifBlank { mediaTitle }
+        val caption = mediaCaption
+        val language = (trackPlan.subtitles as? SubtitlePlan.On)?.language
+            ?: (trackPlan.subtitles as? SubtitlePlan.IfForeignAudio)?.language
+        itemScope.launch {
+            val hit = runCatching {
+                chatSubtitleLoader.find(chat, message, name, caption, OnlineSubtitles.languagesFor(language))
+            }.getOrNull()?.firstOrNull() ?: return@launch
+            // The viewer may have moved to another video while the search ran.
+            if (chatId != chat || messageId != message) return@launch
+            runCatching {
+                chatSubtitleLoader.attach(chat, message, hit, name, caption, handover = savable != false)
+            }
         }
     }
 
@@ -9525,6 +9586,8 @@ class PlayerActivity : FragmentActivity(), TrackPickerHost {
             airPlay = hasAirPlay() && savable == true &&
                 (downloadedVideo != null || NetworkMonitor.status.value != NetworkStatus.Offline),
             passthroughOff = passthroughOffOffered(),
+            // Switching restarts the video, which needs a message to keep the position.
+            audioChannels = hasMessage(),
             // T5: the speed button and the shape button (the row's, or the top bar's upright) carry these.
             speedOnRow = controls?.speedOnRow == true,
             shapeOnBar = controls != null,
@@ -9557,6 +9620,7 @@ class PlayerActivity : FragmentActivity(), TrackPickerHost {
             // A television always has the line: the system picker where there is one, else the browser.
             loadSubtitleFile = documentPickerAvailable(this@PlayerActivity) || FormFactor.isTv(this@PlayerActivity),
             passthroughOff = passthroughOffOffered(),
+            audioChannels = hasMessage(),
         )
         override fun shape() = videoScale
         override fun speed() = playbackSpeed
@@ -9568,6 +9632,7 @@ class PlayerActivity : FragmentActivity(), TrackPickerHost {
         override fun nightMode() = nightModeOn
         override fun soundBypassed() = soundBitstream
         override fun evenVolume() = evenVolumeOn
+        override fun audioChannelsLabel() = this@PlayerActivity.audioChannelsLabel()
         override fun playerVolume() = playerVolumePercent
         override fun brightness() = currentBrightnessPercent()
         override fun setBrightness(percent: Int) = this@PlayerActivity.setBrightness(percent)
@@ -9636,6 +9701,7 @@ class PlayerActivity : FragmentActivity(), TrackPickerHost {
             PhoneMenuEntry.NightMode -> toggleNightMode()
             PhoneMenuEntry.PassthroughOff -> passthroughOffOnce()
             PhoneMenuEntry.EvenVolume -> toggleEvenVolume()
+            PhoneMenuEntry.AudioChannels -> cycleAudioChannels()
             PhoneMenuEntry.AbLoop -> pressLoop()
             PhoneMenuEntry.RepeatVideo -> toggleRepeatVideo()
             PhoneMenuEntry.NextChapter -> stepChapter(forward = true)
@@ -9681,6 +9747,7 @@ class PlayerActivity : FragmentActivity(), TrackPickerHost {
             PlayerMenuEntry.NightMode -> toggleNightMode()
             PlayerMenuEntry.PassthroughOff -> passthroughOffOnce()
             PlayerMenuEntry.EvenVolume -> toggleEvenVolume()
+            PlayerMenuEntry.AudioChannels -> cycleAudioChannels()
             PlayerMenuEntry.AbLoop -> pressLoop()
             PlayerMenuEntry.RepeatVideo -> toggleRepeatVideo()
             PlayerMenuEntry.NextChapter -> stepChapter(forward = true)
@@ -10400,6 +10467,34 @@ class PlayerActivity : FragmentActivity(), TrackPickerHost {
         volumeBoost?.level = on
         showGestureFeedback(if (on) L.playerEvenVolumeOn else L.playerEvenVolumeOff)
         lifecycleScope.launch { val _ = runCatching { settings.setEvenVolume(on) } }
+    }
+
+    /**
+     * The player menus' audio channel switch: Automatic, a stereo fold, or the file's own
+     * channels, then back round. The fold is fixed into the audio sink when the player is built,
+     * so the choice restarts the video where it is, the resume bookmark carrying the position
+     * across to the new player.
+     */
+    private fun cycleAudioChannels() {
+        val next = when (downmixChoice) {
+            null -> true
+            true -> false
+            else -> null
+        }
+        downmixChoice = next
+        lifecycleScope.launch {
+            runCatching { if (next == null) settings.clearDownmix() else settings.setDownmix(next) }
+        }
+        showGestureFeedback(L.commonWithDetail(L.playerAudioChannels, audioChannelsLabel()))
+        if (hasMessage()) BookmarkJump.request(chatId, messageId, playing?.currentPosition ?: 0L)
+        playEpisode(currentItem())
+    }
+
+    /** What the menus' Audio channels line says is chosen. */
+    private fun audioChannelsLabel(): String = when (downmixChoice) {
+        null -> L.playerAudioChannelsAuto
+        true -> L.playerAudioChannelsStereo
+        false -> L.playerAudioChannelsOriginal
     }
 
     /** What the menu says about a running sleep timer, or null when there is none. */

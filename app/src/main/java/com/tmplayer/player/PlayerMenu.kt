@@ -61,6 +61,12 @@ enum class PlayerMenuEntry {
     PassthroughOff,
     /** Even out volume: a quiet track lifted to the level of other videos. On or off. */
     EvenVolume,
+    /**
+     * The speaker layout: the device's default, a stereo fold, or the file's own channels.
+     * The fold is fixed into the audio sink when the player is built, so choosing one restarts
+     * the video where it is.
+     */
+    AudioChannels,
     /** A page of lengths, and the time left on one that is running. */
     SleepTimer,
     /** A-B repeat: set the start, then the end, then stop; the line says which comes next. */
@@ -168,6 +174,8 @@ enum class PhoneMenuEntry {
     /** Only while the sound plays as a Dolby or DTS bitstream, as on the television (WP-24). */
     PassthroughOff,
     EvenVolume,
+    /** The speaker layout, as on the television. Choosing one restarts the video where it is. */
+    AudioChannels,
     SleepTimer,
     /** A-B repeat, as on the television: one line that says what the next press does. */
     AbLoop,
@@ -224,6 +232,7 @@ fun PhoneMenuEntry.label(
     bookmarks: Int = 0,
     shape: VideoScale? = null,
     stereo: String? = null,
+    channels: String? = null,
     introMarking: Boolean = false,
 ): String = when (this) {
     PhoneMenuEntry.LockScreen -> L.playerLockScreen
@@ -240,6 +249,7 @@ fun PhoneMenuEntry.label(
     PhoneMenuEntry.NightMode -> L.playerQuietLoudScenes
     PhoneMenuEntry.PassthroughOff -> L.playerPassthroughOffOnce
     PhoneMenuEntry.EvenVolume -> L.playerEvenVolume
+    PhoneMenuEntry.AudioChannels -> channels?.let { L.commonWithDetail(L.playerAudioChannels, it) } ?: L.playerAudioChannels
     PhoneMenuEntry.SleepTimer -> sleepDetail?.let { L.playerSleepTimerNow(it) } ?: L.playerSleepTimer
     PhoneMenuEntry.AbLoop -> PlayerMenu.loopLabel(loop)
     PhoneMenuEntry.RepeatVideo -> L.playerRepeatVideo
@@ -357,6 +367,9 @@ object PlayerMenu {
         decoder: Boolean = false,
         loadSubtitleFile: Boolean = false,
         passthroughOff: Boolean = false,
+        /** Whether the audio channel line is offered: switching restarts the video, which needs
+         * a message to keep the position across the restart. */
+        audioChannels: Boolean = true,
     ): List<PlayerMenuEntry> = buildList {
         // WP-20: Lock first, then the frequent lines under no header, then the groups. Every line
         // is added under its own gate, so a group a device leaves empty is never drawn.
@@ -381,6 +394,7 @@ object PlayerMenu {
         add(PlayerMenuEntry.NightMode)
         if (passthroughOff) add(PlayerMenuEntry.PassthroughOff)
         add(PlayerMenuEntry.EvenVolume)
+        if (audioChannels) add(PlayerMenuEntry.AudioChannels)
         // Playback
         add(PlayerMenuEntry.AbLoop)
         if (repeatVideo) add(PlayerMenuEntry.RepeatVideo)
@@ -426,7 +440,7 @@ object PlayerMenu {
         PlayerMenuEntry.PictureInPicture,
         -> PlayerMenuGroup.Picture
         PlayerMenuEntry.PlayerVolume, PlayerMenuEntry.VolumeBoost, PlayerMenuEntry.NightMode,
-        PlayerMenuEntry.PassthroughOff, PlayerMenuEntry.EvenVolume,
+        PlayerMenuEntry.PassthroughOff, PlayerMenuEntry.EvenVolume, PlayerMenuEntry.AudioChannels,
         -> PlayerMenuGroup.Sound
         PlayerMenuEntry.RepeatVideo, PlayerMenuEntry.AbLoop, PlayerMenuEntry.Chapters, PlayerMenuEntry.NextChapter,
         PlayerMenuEntry.PreviousChapter, PlayerMenuEntry.NextFrame, PlayerMenuEntry.PreviousFrame,
@@ -506,6 +520,8 @@ object PlayerMenu {
         airPlay: Boolean = false,
         decoder: Boolean = false,
         passthroughOff: Boolean = false,
+        /** Whether the audio channel line is offered, as on the television. */
+        audioChannels: Boolean = true,
         speedOnRow: Boolean = false,
         shapeOnBar: Boolean = false,
     ): List<PhoneMenuEntry> = buildList {
@@ -528,6 +544,7 @@ object PlayerMenu {
         add(PhoneMenuEntry.NightMode)
         if (passthroughOff) add(PhoneMenuEntry.PassthroughOff)
         add(PhoneMenuEntry.EvenVolume)
+        if (audioChannels) add(PhoneMenuEntry.AudioChannels)
         // Playback. Speed is the row's button (a tap swaps the last two speeds, a long press opens the
         // list), so its line stays only while the row has no room for the button.
         if (!speedOnRow) add(PhoneMenuEntry.Speed)
@@ -574,7 +591,7 @@ object PlayerMenu {
         PhoneMenuEntry.RotatePicture, PhoneMenuEntry.Stereo, PhoneMenuEntry.Brightness,
         -> PlayerMenuGroup.Picture
         PhoneMenuEntry.PlayerVolume, PhoneMenuEntry.VolumeBoost, PhoneMenuEntry.NightMode,
-        PhoneMenuEntry.PassthroughOff, PhoneMenuEntry.EvenVolume,
+        PhoneMenuEntry.PassthroughOff, PhoneMenuEntry.EvenVolume, PhoneMenuEntry.AudioChannels,
         -> PlayerMenuGroup.Sound
         PhoneMenuEntry.Speed, PhoneMenuEntry.SleepTimer, PhoneMenuEntry.AbLoop, PhoneMenuEntry.RepeatVideo,
         PhoneMenuEntry.Chapters, PhoneMenuEntry.NextChapter, PhoneMenuEntry.PreviousChapter, PhoneMenuEntry.NextFrame,

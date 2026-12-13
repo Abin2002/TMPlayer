@@ -480,6 +480,7 @@ fun SettingsScreen(
     val tvChannelsSupported = remember { TvChannelsPublisher.supported(context) }
     val touchPrefs by settings.touchPrefs.collectAsStateWithLifecycle(initialValue = TouchPrefs())
     val downmixChoice by settings.downmixChoice.collectAsStateWithLifecycle(initialValue = null)
+    val projectorResolution by settings.projectorResolution.collectAsStateWithLifecycle(initialValue = 0)
     val evenVolume by settings.evenVolume.collectAsStateWithLifecycle(initialValue = true)
     val scanThenJumpOn by settings.scanThenJump.collectAsStateWithLifecycle(initialValue = false)
     // Volume boost and Night mode, as the player's menu leaves them (WP-24), and whether audio passthrough
@@ -583,6 +584,7 @@ fun SettingsScreen(
     var supporterThanks by remember { mutableStateOf(false) }
     // The language picker, the "What's new" sheet and "Report a problem", each over the list.
     var pickingLanguage by remember { mutableStateOf(false) }
+    var projectorPicker by remember { mutableStateOf(false) }
     var pickingLayout by remember { mutableStateOf(false) }
     var stylingSubtitles by remember { mutableStateOf(false) }
     // "Add a TV by its address" (Playback, phone only): the Cast picker's own dialog, reachable without starting a cast.
@@ -1841,6 +1843,16 @@ fun SettingsScreen(
                         icon = ImageVector.vectorResource(R.drawable.ic_audio_language),
                         checked = downmix,
                         onToggle = { scope.launch { settings.setDownmix(!downmix) } },
+                    )
+                }
+                // Projector display mode: the ceiling on the video resolution, for a projector or
+                // a weak stick driving one. Applied to the next video opened, like the fold above.
+                item {
+                    ActionRow(
+                        title = s.settingsProjector,
+                        subtitle = projectorSummary(projectorResolution),
+                        icon = ImageVector.vectorResource(R.drawable.ic_cast),
+                        onClick = { projectorPicker = true },
                     )
                 }
                 // Volume boost and Night mode (WP-24): kept for every video; the player's menu switches them
@@ -3372,6 +3384,13 @@ fun SettingsScreen(
         })
     }
     if (pickingLanguage) LanguageDialog(settings, onClose = { pickingLanguage = false; if (!touch) scope.launch { landing.settle() } })
+    if (projectorPicker) {
+        ProjectorSheet(
+            current = projectorResolution,
+            onChange = { mode -> scope.launch { settings.setProjectorResolution(mode) } },
+            onClose = { projectorPicker = false },
+        )
+    }
     if (pickingLayout) LayoutSheet(onClose = { pickingLayout = false })
     if (sizeTrialStart != 0L) {
         KeepChangePrompt(
